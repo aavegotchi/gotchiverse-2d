@@ -5,7 +5,14 @@ import { SoundType } from 'types/phaser';
 import { AllowedItemTypeId } from 'helpers/items.helpers';
 export type TowerTypes = 'tower1' | 'tower2' | 'tower3' | 'tower4';
 
-export type SceneType = 'citaadel' | 'aarena'; // SCENE_TYPE
+export type SceneType =
+  | 'citaadel'
+  | 'aarena'
+  | 'store'
+  | 'lodge'
+  | 'bazaar'
+  | 'dao_office'
+  | 'potion_shop'; // SCENE_TYPE
 
 export type BinaryBoolean = 0 | 1;
 export const AllowedTokens = ['FUD', 'FOMO', 'ALPHA', 'KEK', 'GLTR', 'GHST'] as const;
@@ -42,9 +49,9 @@ interface ShopItemSupplyConfig {
   autoRestockCron: string;
   autoRestockAmount: number;
 }
-type CooldownCategory = 'hp' | 'ap';
-type ShopItemType = 'potion' | 'enemy';
-type ShopItemCategory = 'boosts' | 'enemy';
+type CooldownCategory = 'hp' | 'ap' | 'enemy';
+type ShopItemType = 'potion' | 'enemy' | 'foundry' | 'PLM2' | 'GMLS';
+type ShopItemCategory = 'boosts' | 'enemy' | 'foundry';
 
 export interface ShopItemFE {
   // FE SPECIFIC SHOP ITEM PROPS
@@ -83,6 +90,7 @@ export interface ShopItem extends ShopItemFE {
 
   dimensions: Dimensions;
   supplyConfig: ShopItemSupplyConfig;
+  foundryKitId?: string;
 }
 
 export interface ShopCart {
@@ -331,11 +339,13 @@ export interface InstallationTypeLocal {
   height: number;
   name: string;
   type: 'INSTALLATION' | 'TILE';
-  installationType?: number;
+  /** Number for diamond types; `'0-LE'` used for early altar spritesheet keys. */
+  installationType?: number | string;
   tileType?: number;
   alchemicaType?: number;
   level?: number;
   craftTime?: number;
+  alchemicaCost?: number[];
   spillRadius?: number;
   spillRate?: number;
   prerequisites?: number[];

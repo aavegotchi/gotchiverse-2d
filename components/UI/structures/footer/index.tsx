@@ -1,16 +1,17 @@
-import { CompanyLogo } from 'assets';
+import { AarcadeLogo, CompanyLogo } from 'assets';
 import { gotchiverseLinks } from 'data/links';
 import Image from 'next/image';
 import styles from './styles';
+
 export const Footer = (): JSX.Element => {
   const sections = [
     {
       key: 'aavegotchi',
-      label: 'Aavegotchi',
+      label: 'Aarcade',
       links: [
         {
           name: 'aavegotchi',
-          label: 'Aavegotchi',
+          label: 'Gotchiverse',
         },
         {
           name: 'ghst',
@@ -18,11 +19,7 @@ export const Footer = (): JSX.Element => {
         },
         {
           name: 'baazar',
-          label: 'Gotchi Baazaar',
-        },
-        {
-          name: 'brand',
-          label: 'Brand Kit',
+          label: 'Aarcade Baazaar',
         },
         {
           name: 'white_paper',
@@ -64,47 +61,46 @@ export const Footer = (): JSX.Element => {
           name: 'youtube',
           label: 'Youtube',
         },
-        {
-          name: 'telegram',
-          label: 'Telegram',
-        },
-        {
-          name: 'reddit',
-          label: 'Reddit',
-        },
       ],
     },
   ];
+
   return (
     <>
       <footer className="footer-container">
-        <div className="logo-container hidden md:flex">
-          <Image alt="" src={CompanyLogo} layout="fill" />
-        </div>
-        <div className="grid grid-cols-2 gap-x-20 gap-y-10 lg:grid-cols-4">
-          <div className="company-info">
-            <div className="copyright">
-              <div className="heading">Pixelcraft Studios</div>
-              <div className="legal">
-                2023 Pixelcraft Studios Pte. Ltd. <br />
-                All rights reserved.
+        <div className="stewards-block">
+          <div className="stewards-row">
+            <div className="steward-column">
+              <div className="logo-container">
+                <Image alt="Pixelcraft Studios" src={CompanyLogo} fill style={{ objectFit: 'contain' }} />
               </div>
+              <div className="heading">Original Stewards</div>
+              <div className="legal">Pixelcraft Studios — inception steward.</div>
             </div>
-            <div className="section">
-              <a className="link" href="https://www.aavegotchi.com/policy/privacy" target="_blank" rel="noreferrer">
-                Privacy Policy
-              </a>
-              <a className="link" href="https://www.aavegotchi.com/policy/terms" target="_blank" rel="noreferrer">
-                Terms of Service
-              </a>
+            <div className="steward-column">
+              <div className="logo-container">
+                <Image alt="Aarcade GHST" src={AarcadeLogo} fill style={{ objectFit: 'contain' }} />
+              </div>
+              <div className="heading">Future Maintainers</div>
+              <div className="legal">AarcadeGhst — <br></br> continuing maintenance.</div>
             </div>
           </div>
+          <div className="section legal-links">
+            <a className="link" href={gotchiverseLinks.aarcade.home} target="_blank" rel="noreferrer">
+              Privacy Policy
+            </a>
+            <a className="link" href={gotchiverseLinks.aarcade.home} target="_blank" rel="noreferrer">
+              Terms of Service
+            </a>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-x-20 gap-y-10 lg:grid-cols-3">
           {sections.map(({ key, label, links }, index) => (
             <div className="section" key={index}>
               <div className="heading">{label}</div>
-              {links.map(({ name, label }, index) => (
-                <a key={index} href={gotchiverseLinks[key][name]} target="_blank" rel="noreferrer" className="link">
-                  {label}
+              {links.map(({ name, label: linkLabel }, linkIndex) => (
+                <a key={linkIndex} href={gotchiverseLinks[key][name]} target="_blank" rel="noreferrer" className="link">
+                  {linkLabel}
                 </a>
               ))}
             </div>

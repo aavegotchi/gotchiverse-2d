@@ -53,6 +53,16 @@ export type Action =
   | {
       type: 'UPDATE_USER_IS_VERIFIED';
       isVerified: State['isVerified'];
+    }
+  | {
+      type: 'UPDATE_USER_CARTRIDGE';
+      cartridgeId?: State['cartridgeId'];
+      hasCartridge?: State['hasCartridge'];
+      cartridgeCatalogUrl?: State['cartridgeCatalogUrl'];
+      cartridgeHeroes?: State['cartridgeHeroes'];
+      wearableInventory?: State['wearableInventory'];
+      parcelInventory?: State['parcelInventory'];
+      installationInventory?: State['installationInventory'];
     };
 
 export const reducer = (state: State, action: Action): State => {
@@ -119,6 +129,19 @@ export const reducer = (state: State, action: Action): State => {
       };
     case 'UPDATE_USER_IS_VERIFIED':
       return { ...state, isVerified: action.isVerified };
+    case 'UPDATE_USER_CARTRIDGE':
+      return {
+        ...state,
+        ...(action.cartridgeId !== undefined ? { cartridgeId: action.cartridgeId } : {}),
+        ...(action.hasCartridge !== undefined ? { hasCartridge: action.hasCartridge } : {}),
+        ...(action.cartridgeCatalogUrl !== undefined ? { cartridgeCatalogUrl: action.cartridgeCatalogUrl } : {}),
+        ...(action.cartridgeHeroes !== undefined ? { cartridgeHeroes: action.cartridgeHeroes } : {}),
+        ...(action.wearableInventory !== undefined ? { wearableInventory: action.wearableInventory } : {}),
+        ...(action.parcelInventory !== undefined ? { parcelInventory: action.parcelInventory } : {}),
+        ...(action.installationInventory !== undefined
+          ? { installationInventory: action.installationInventory }
+          : {}),
+      };
 
     default:
       return state;

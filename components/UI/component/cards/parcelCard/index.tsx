@@ -1,11 +1,12 @@
 /* eslint-disable multiline-ternary */
 import styles from './styles';
 import Image from 'next/image';
-import { BorrowedIcon, Inactive } from 'assets';
+import { BorrowedIcon } from 'assets';
 import { ChannelIcon, CloseIcon, LevelIcon, ParcelImage } from 'components/UI/elements';
 import { GotchiverseParcel } from 'types';
 import { formatDigit } from 'helpers/functions';
 import Truncate from 'components/UI/widgets/Truncate';
+import { getParcelTokenIdById } from 'shared_code/utils/shared.utils.parcel';
 
 interface Props {
   item?: GotchiverseParcel;
@@ -14,6 +15,9 @@ interface Props {
   secondsUntilChannel?: number;
   altarLevel?: number;
   active?: boolean;
+  /** Soft-launch: show View CTA on the right (narrow left-rail cards). */
+  showView?: boolean;
+  onView?: () => void;
 }
 
 const formatTimeLeft = (seconds: number) => {
@@ -28,19 +32,46 @@ const formatTimeLeft = (seconds: number) => {
   return `${formatDigit(hours)}h ${formatDigit(minutes)}m`;
 };
 
-export const ParcelCard = ({ item, altarLevel, secondsUntilChannel, isBorrowed, mode, active }: Props): JSX.Element => {
+/** S3 parcel art is keyed by numeric tokenId, not C-* parcelId. */
+const resolveParcelTokenId = (item?: GotchiverseParcel): string | undefined => {
+  if (!item) return undefined;
+  if (item.tokenId != null && String(item.tokenId) !== '') return String(item.tokenId);
+  if (item.id != null && String(item.id).charAt(0) !== 'C') return String(item.id);
+  if (item.parcelId) {
+    const fromMeta = getParcelTokenIdById(item.parcelId);
+    if (fromMeta) return String(fromMeta);
+  }
+  return undefined;
+};
+
+export const ParcelCard = ({
+  item,
+  altarLevel,
+  secondsUntilChannel,
+  isBorrowed,
+  mode,
+  active,
+  showView,
+  onView,
+}: Props): JSX.Element => {
+  const parcelTokenId = resolveParcelTokenId(item);
+
   return (
     <>
       <div className={`parcel-card ${mode} ${active ? 'active' : ''} ${item && isBorrowed ? 'borrowed' : ''} ${!item ? 'disabled' : ''}`}>
         <div className="flex w-full gap-2">
           <div className={`img-container ${!item ? 'disabled' : ''} ${item && isBorrowed ? 'borrowed' : ''}`}>
-            {item ? <ParcelImage parcelId={item.id} size={9} /> : <CloseIcon size={35} big fill="var(--col-info-400)" opacity={0.5} />}
+            {item && parcelTokenId ? (
+              <ParcelImage parcelId={parcelTokenId} size={9} />
+            ) : (
+              <CloseIcon size={35} big fill="var(--col-info-400)" opacity={0.5} />
+            )}
           </div>
           {item ? (
             <div className="detail-wrapper">
               <div className="parcel-loc-info">
                 <div className="name">
-                  <Truncate chars={38}>{item.parcelHash}</Truncate>
+                  <Truncate chars={showView ? 28 : 38}>{item.parcelHash}</Truncate>
                   {isBorrowed && (
                     <div className="borrowed-icon">
                       <Image alt="" src={BorrowedIcon} layout="fill" />
@@ -48,7 +79,7 @@ export const ParcelCard = ({ item, altarLevel, secondsUntilChannel, isBorrowed, 
                   )}
                 </div>
                 <div className="district">
-                  District {item?.district ?? '-'} <span className="token-id">ID: {item?.id ?? '-'}</span>
+                  District {item?.district ?? '-'} <span className="token-id">ID: {parcelTokenId ?? '-'}</span>
                 </div>
               </div>
 
@@ -69,6 +100,20 @@ export const ParcelCard = ({ item, altarLevel, secondsUntilChannel, isBorrowed, 
                   </div>
                 ) : null}
               </div>
+            </div>
+          ) : null}
+          {item && showView && mode === 'narrow' ? (
+            <div className="parcel-card-actions">
+              <button
+                type="button"
+                className="view-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onView?.();
+                }}
+              >
+                View
+              </button>
             </div>
           ) : null}
         </div>

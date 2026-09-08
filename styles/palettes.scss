@@ -6,6 +6,20 @@
   --col-purple-border: #8348ff;
   --col-info-border: #4adbfb;
   --col-blue-border: #00b9e1;
+
+  /* Robinhood Chain neon (from rh brand mark) */
+  --col-rh-neon: #d6fd51;
+  --col-rh-300: #e8ff7a;
+  --col-rh-500: #8fb51a;
+  --col-rh-600: #3d4f0a;
+  --col-rh-700: #4f6610;
+
+  /* Bitcoin orange track (SRC-721 Aarena) */
+  --col-btc-neon: #f7931a;
+  --col-btc-300: #ffb84d;
+  --col-btc-500: #c96f0a;
+  --col-btc-600: #5c3205;
+  --col-btc-700: #7a4208;
   
   --col-default-border: var(--col-pink-border);
   --col-halloween-border: #ec6113;
@@ -126,9 +140,10 @@
   --col-legendary-450: #ffd28d;
   --col-legendary-500: #c6792e;
 
-  --col-mythical-300: #f643f0;
-  --col-mythical-400: #c82ac2;
-  --col-mythical-500: #a712a1;
+  /* Paarcel aavegotchi_db_rarity.json — Mythical low band 0-1 */
+  --col-mythical-300: #ff66ff;
+  --col-mythical-400: #fe01ff;
+  --col-mythical-500: #c000c0;
 
   --col-godlike-300: #51b92d;
   --col-godlike-400: #3a931b;
@@ -154,13 +169,14 @@
   --col-gotchi-common-card-bg: #7075F4;
   --col-gotchi-common-card-inner-shadow: 0px 4px 4px rgba(0, 0, 0, 0.25), inset 0px 0px 14px 3px #5E1FE4;
 
-  --col-gotchi-uncommon-300: #6ab8fc;
-  --col-gotchi-uncommon-400: #48abff;
-  --col-gotchi-uncommon-500: #319fff;
-  --col-gotchi-uncommon-card-border: #05C6F0;
-  --col-gotchi-uncommon-card-label-bg: #0955AD;
-  --col-gotchi-uncommon-card-bg: #2496FF;
-  --col-gotchi-uncommon-card-inner-shadow: 0px 4px 4px rgba(0, 0, 0, 0.25), inset 0px 0px 14px 3px rgba(7, 44, 238, 0.67);
+  /* Paarcel aavegotchi_db_rarity.json — Uncommon high band 75-90 */
+  --col-gotchi-uncommon-300: #4a9eab;
+  --col-gotchi-uncommon-400: #37828e;
+  --col-gotchi-uncommon-500: #2a646e;
+  --col-gotchi-uncommon-card-border: #37828e;
+  --col-gotchi-uncommon-card-label-bg: #2a646e;
+  --col-gotchi-uncommon-card-bg: #2f6f7a;
+  --col-gotchi-uncommon-card-inner-shadow: 0px 4px 4px rgba(0, 0, 0, 0.25), inset 0px 0px 14px 3px rgba(42, 100, 110, 0.7);
   
   --col-gotchi-rare-300: #f643f0;
   --col-gotchi-rare-400: #c82ac2;
@@ -170,12 +186,13 @@
   --col-gotchi-rare-card-bg: #8940B6;
   --col-gotchi-rare-card-inner-shadow: 0px 3.85075px 3.85075px rgba(0, 0, 0, 0.25), inset 0px 0px 14.4403px 2.88806px rgba(115, 0, 143, 0.7);
 
-  --col-gotchi-legendary-300: #00f470;
-  --col-gotchi-legendary-400: #51ffa8;
-  --col-gotchi-legendary-500: #00bf58;
-  --col-gotchi-legendary-card-border: #00EF8B;
-  --col-gotchi-legendary-card-label-bg: #05BA4E;
-  --col-gotchi-legendary-card-bg: #00763E;
+  /* Paarcel aavegotchi_db_rarity.json — Mythical high band 98-99 */
+  --col-gotchi-legendary-300: #7fffc0;
+  --col-gotchi-legendary-400: #4fffa9;
+  --col-gotchi-legendary-500: #2ecc85;
+  --col-gotchi-legendary-card-border: #4fffa9;
+  --col-gotchi-legendary-card-label-bg: #2ecc85;
+  --col-gotchi-legendary-card-bg: #1a7a52;
   --col-gotchi-legendary-card-inner-shadow: 0px 4px 4px rgba(0, 0, 0, 0.25), inset 0px 0px 14px 3px rgba(0, 95, 9, 0.7);
 
   --col-gotchi-freebie-card-border: #FFCF26;

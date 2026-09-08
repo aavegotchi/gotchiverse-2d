@@ -43,7 +43,7 @@ export default css`
     left: 50%;
     top: 0;
     max-width: 90%;
-    width: 32rem;
+    width: min(52rem, 92%);
     transform: translate(-50%, calc(-50% - 0.4rem));
   }
 
@@ -59,6 +59,52 @@ export default css`
     line-height: 1;
     text-transform: uppercase;
     font-size: 4.2rem;
+  }
+
+  .page-subtitle {
+    text-align: center;
+    margin: 0.4rem 0 0;
+    color: var(--col-pink-200);
+    font-size: 1.8rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .halloween .page-subtitle {
+    color: var(--col-halloween-200);
+  }
+
+  .page-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.6rem;
+    margin-top: 1rem;
+  }
+
+  .page-tab-btn {
+    border: 0.2rem solid var(--col-pink-400);
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--col-white);
+    font-size: 1.4rem;
+    line-height: 1;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.5rem 0.9rem;
+    cursor: url('/cursors/pointer.png'), pointer;
+  }
+
+  .page-tab-btn.active {
+    background: var(--col-pink-400);
+    color: var(--col-black);
+  }
+
+  .halloween .page-tab-btn {
+    border-color: var(--col-halloween-400);
+  }
+
+  .halloween .page-tab-btn.active {
+    background: var(--col-halloween-400);
   }
 
   .divider {
@@ -106,6 +152,17 @@ export default css`
     height: calc(100% - 3.4rem);
     border-bottom: 0.4rem solid var(--col-pink-border);
     border-top: 0.4rem solid var(--col-pink-border);
+    padding: 0;
+    cursor: url('/cursors/pointer.png'), pointer;
+  }
+
+  .page-flap:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .page-flap:not(:disabled):hover {
+    filter: brightness(1.15);
   }
   .halloween .next-page-left,
   .halloween .next-page-right {
@@ -167,6 +224,53 @@ export default css`
     width: 4.2rem;
     top: 8.4rem;
     border-top: 0.4rem solid var(--col-pink-border);
+  }
+
+  .page-tab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .page-dots {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1.2rem;
+    padding: 1rem 0;
+    min-height: 8rem;
+    overflow: visible;
+  }
+
+  .page-dot {
+    width: 1.4rem;
+    height: 1.4rem;
+    border-radius: 50%;
+    border: 0.2rem solid var(--col-pink-400);
+    background: rgba(255, 255, 255, 0.15);
+    padding: 0;
+    cursor: url('/cursors/pointer.png'), pointer;
+    transition: transform 120ms ease, box-shadow 120ms ease, background 120ms ease;
+  }
+
+  .page-dot.active {
+    background: var(--col-pink-400);
+    box-shadow: 0 0 0.6rem var(--col-pink-400);
+    transform: scale(1.15);
+  }
+
+  .halloween .page-dot {
+    border-color: var(--col-halloween-400);
+  }
+
+  .halloween .page-dot.active {
+    background: var(--col-halloween-400);
+    box-shadow: 0 0 0.6rem var(--col-halloween-400);
+  }
+
+  .page-dot:hover {
+    transform: scale(1.1);
   }
   .halloween .back-left-page,
   .halloween .back-right-page {

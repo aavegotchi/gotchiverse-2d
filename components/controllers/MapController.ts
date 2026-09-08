@@ -17,16 +17,18 @@ import GlobalState from 'contexts/GlobalState';
 import SFXController from './SFXController';
 import { getStaticAssetPrefix } from 'helpers/realm.helper';
 import { isNaked, isTrueSpectator } from 'helpers/gotchi.helper';
+import { getLandWipPixelCenter } from 'helpers/worldRoom.helper';
 
 const staticAssetPrefix = getStaticAssetPrefix();
 
 interface MapInterface {
   initMap: (AOIConfig?) => void;
-  init: (type: 'aarena' | 'citaadel') => void;
+  init: (type: SceneType) => void;
   displayChunk: (key: string) => void;
   updateMapEvent: () => void;
   toggleMinimap: (isHide: boolean) => void;
   zoomMiniMap: (direction: number) => void;
+  syncMinimapViewport: () => void;
   addMiniMapElement: (x: number, y: number, image: string, name?: string, mult?: number) => Phaser.GameObjects.Sprite;
   removeMinimapElement: (name: string) => void;
   supportedAOIConfigs;
@@ -54,7 +56,27 @@ let MAP_CONFIG: {
 
 let depositesJSON, objectsJSON;
 
-const init = (type: 'citaadel' | 'aarena'): void => {
+const init = (type: SceneType): void => {
+  if (type === 'store') {
+    // Store map is a single Phaser room — no chunk/master.json pipeline.
+    MAP_CONFIG = {
+      type: 'store',
+      mapWidth: 16 * TILE_SIZE,
+      mapHeight: 16 * TILE_SIZE,
+      AOIConfigId: 0,
+      chunkWidth: 16,
+      chunkHeight: 16,
+      chunksHorizontal: 1,
+      chunksVertical: 1,
+      lastChunkId: 0,
+      animatedTileId: 0,
+      maps: {},
+      displayedChunks: [],
+      player: null,
+      init: true,
+    };
+    return;
+  }
   const masterJson = type === 'aarena' ? aarenaMasterJson : citaadelMasterJson;
   MapController.depositesJSON = type === 'aarena' ? aarenaDepositesJSON : citaadelDepositesJSON;
   MapController.objectsJSON = type === 'aarena' ? aarenaObjectsJSON : citaadelObjectsJSON;
@@ -144,9 +166,67 @@ const removeMinimapElement = (name: string): void => {
   if (element) element.destroy();
 };
 
+/** Runtime circle textures for world-room markers (bazaar / DAO / potion shop). */
+const ensureMinimapCircleTexture = (key: string, fill: number, stroke = 0xffffff): void => {
+  if (!scene || scene.textures.exists(key)) return;
+  const g = scene.make.graphics({ x: 0, y: 0 });
+  g.fillStyle(fill, 1);
+  g.fillCircle(16, 16, 13);
+  g.lineStyle(3, stroke, 0.95);
+  g.strokeCircle(16, 16, 13);
+  g.generateTexture(key, 32, 32);
+  g.destroy();
+};
+
+const WORLD_ROOM_MINIMAP_MARKERS: Array<{ type: string; key: string; color: number; mult: number }> = [
+  { type: 'tent', key: 'minimap_marker_bazaar', color: 0xff2bd6, mult: 0.14 }, // pink — bazaar
+  { type: 'dao_office', key: 'minimap_marker_dao', color: 0x00f470, mult: 0.14 }, // green — DAO
+  { type: 'potion_shop', key: 'minimap_marker_potion_shop', color: 0xffe14a, mult: 0.14 }, // yellow — potion
+];
+
+const addWorldRoomMinimapMarkers = (): void => {
+  if (!scene || GameController.MAP !== 'citaadel') return;
+  const objects = _.flatMap(_.values(MapController.objectsJSON || {}));
+  WORLD_ROOM_MINIMAP_MARKERS.forEach(({ key, color }) => ensureMinimapCircleTexture(key, color));
+
+  objects.forEach((obj: { type?: string; position?: { x: number; y: number }; dimensions?: { width: number; height: number } }, index: number) => {
+    const marker = WORLD_ROOM_MINIMAP_MARKERS.find((m) => m.type === obj?.type);
+    if (!marker) return;
+    const center = getLandWipPixelCenter(obj);
+    if (!center) return;
+    addMiniMapElement(center.x, center.y, marker.key, `${marker.key}_${index}`, marker.mult);
+  });
+};
+
 const getMinimapSprite = () => {
   if (GameController.MAP === 'aarena') return 'aarena01_4x_minimap';
   else return GlobalState.GAME.state.gameConfig.gotchiverseTheme === 'halloween' ? 'minimap_v2_halloween' : 'minimap_v2_playable';
+};
+
+/**
+ * Align the Phaser minimap camera with the CSS `.minimap-border` frame.
+ * Canvas sits under GameNav (`top: 5rem`); older citaadel Y values (60/70) assumed a full-viewport canvas.
+ */
+const syncMinimapViewport = (): void => {
+  if (!scene?.minimapCam || typeof document === 'undefined') return;
+
+  const border = document.querySelector('.minimap-border') as HTMLElement | null;
+  const parent = document.getElementById('pahserGameLoader');
+  if (border && parent) {
+    const br = border.getBoundingClientRect();
+    const pr = parent.getBoundingClientRect();
+    const pad = 4; // matches CSS border width
+    const x = Math.round(br.left - pr.left + pad);
+    const y = Math.round(br.top - pr.top + pad);
+    const w = Math.max(1, Math.round(br.width - pad * 2));
+    const h = Math.max(1, Math.round(br.height - pad * 2));
+    scene.minimapCam.setViewport(x, y, w, h);
+    return;
+  }
+
+  // Fallback when HUD chrome isn't mounted yet (canvas is offset by GameNav).
+  const top = 20;
+  scene.minimapCam.setPosition(10, top);
 };
 
 const createMinimap = (size: number): void => {
@@ -160,11 +240,15 @@ const createMinimap = (size: number): void => {
   scene.minimapSprite.displayHeight = MAP_CONFIG.mapHeight;
 
   const zoomInit = GameController.MAP === 'aarena' ? size : size * 2;
-  const top = GameController.MAP === 'aarena' ? 20 : Number(window.innerWidth) > 1400 ? 70 : 60;
+  // Canvas is always under GameNav (`top: 5rem`); start near the CSS frame, then sync precisely.
   scene.minimapCam = scene.cameras
-    .add(10, top, size, size)
+    .add(10, 20, size, size)
     .setZoom(zoomInit / MAP_CONFIG.mapWidth)
     .setName('mini');
+  syncMinimapViewport();
+  // HUD chrome may mount a tick later — re-align once the purple frame exists.
+  window.setTimeout(() => syncMinimapViewport(), 0);
+  window.setTimeout(() => syncMinimapViewport(), 250);
 
   scene.minimapZoomLevel = 0;
   scene.minimapDefaultZoom = (size * 2) / MAP_CONFIG.mapWidth;
@@ -189,6 +273,7 @@ const createMinimap = (size: number): void => {
       position: { x: aarenaIconX, y: aarenaIconY },
     } = _.find(citaadelExtrasJSON.C82, (item) => item.type === 'pad' && item.use === 'aarena');
     scene.minimapAarenaIcon = addMiniMapElement(aarenaIconX * 64, aarenaIconY * 64, 'minimap_aarena_icon');
+    addWorldRoomMinimapMarkers();
   }
   if (!Players.selectedPlayer.isSpectator || isNaked(Players.selectedPlayer.isSpectator)) {
     scene.minimapGotchi = addMiniMapElement(player.x, player.y, 'minimap-gotchi');
@@ -483,6 +568,7 @@ const MapController: MapInterface = {
   updateMapEvent,
   toggleMinimap,
   zoomMiniMap,
+  syncMinimapViewport,
   supportedAOIConfigs,
   objectsJSON,
   depositesJSON,

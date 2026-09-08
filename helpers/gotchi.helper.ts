@@ -34,7 +34,8 @@ import {
   removeLeftHandWearables,
   replaceParts,
 } from 'overrides/gotchiStyles';
-import { collateralByAddress, maxQuantityToRarity } from './ethers.helper';
+import { collateralByAddress, getRhH3Collaterals, isRhH3BrandName, maxQuantityToRarity } from './ethers.helper';
+import { traitNumber } from './composeGotchi';
 import React from 'react';
 import { showNotificationWithTimeout } from 'contexts/NotificationContext/actions';
 import { secondsUntilGotchiCanChannel } from './parcels.helper';
@@ -45,6 +46,8 @@ import { scene } from 'components/controllers/SceneController';
 import { CollateralObject, collateralObjects } from './vars';
 import { formatUnits } from 'ethers/lib/utils';
 import { formatDigit } from './functions';
+import { collateralFromSimId, parseCartridgeHeroCollateral } from './cartridgeHero.helper';
+import { fetchCartridgeHeroSideSVGs, svgSidesToPngSpritesheet, buildCollateralDefaultSideSvgs } from './collateralPreview';
 
 export async function fetchAndSetGlobalAavegotchis(
   updateAddresses: boolean,
@@ -54,13 +57,38 @@ export async function fetchAndSetGlobalAavegotchis(
     channelReady?: boolean;
   },
 ): Promise<void> {
+  // RH / BTC aarena path: no Base/Matic diamond or core subgraph ownership.
+  if (
+    GlobalState.WEB3.state.currentNetwork === 'robinhood' ||
+    GlobalState.WEB3.state.currentNetwork === 'bitcoin'
+  ) {
+    GlobalState.USER.dispatch({
+      type: 'UPDATE_USER_AAVEGOTCHIS',
+      userAavegotchis: [],
+    });
+    return;
+  }
+
   const res = await fetchAavegotchis(GlobalState.WEB3.state.currentAccount, filter);
 
   // console.log('@fetchAavegotchis: res', res);
 
   if (!res) return;
-  const gotchiverseQuery = getAavegotchiLastChanneled(res.map((gotchi) => Number(gotchi.id)));
-  const gotchiverseRes = await useSubgraph<{ gotchis: Array<{ lastChanneledAlchemica: string; id: string }> }>(gotchiverseQuery, gotchiverseSubgraph);
+
+  // Gotchiverse Envio indexes lastChanneledAlchemica on parcels, not gotchis yet.
+  // Soft-fail so wallet gotchi list still loads without channel enrichment.
+  let gotchiverseRes: { gotchis?: Array<{ lastChanneledAlchemica: string; id: string }> } = { gotchis: [] };
+  if (res.length) {
+    try {
+      const gotchiverseQuery = getAavegotchiLastChanneled(res.map((gotchi) => Number(gotchi.id)));
+      gotchiverseRes = await useSubgraph<{ gotchis: Array<{ lastChanneledAlchemica: string; id: string }> }>(
+        gotchiverseQuery,
+        gotchiverseSubgraph,
+      );
+    } catch (error) {
+      console.warn('@fetchAndSetGlobalAavegotchis: gotchi channel enrichment skipped', error);
+    }
+  }
   const gotchis = [];
 
   const gotchiTraits = await getGotchiCombatTraits(GlobalState.WEB3.state.currentAccount);
@@ -68,13 +96,16 @@ export async function fetchAndSetGlobalAavegotchis(
   for (const gotchi of res) {
     let secondsUntilChannel;
 
-    const gotchiverseData = gotchiverseRes.gotchis.find((item) => item.id === gotchi.id);
+    const gotchiverseData = gotchiverseRes?.gotchis?.find((item) => item.id === gotchi.id);
     if (gotchiverseData) secondsUntilChannel = secondsUntilGotchiCanChannel(gotchiverseData.lastChanneledAlchemica);
     if (filter?.channelReady && secondsUntilChannel) continue;
 
+    const serverTraits = gotchiTraits?.data?.gotchis?.[gotchi.id];
+    const clientTraits = serverTraits ? null : computeClientCombatTraits(gotchi);
+
     const gotchiverseAavegotchi: GotchiverseAavegotchi = {
       ...gotchi,
-      ...gotchiTraits?.data?.gotchis[gotchi.id],
+      ...(serverTraits || clientTraits || {}),
       secondsUntilChannel,
       isLent: gotchi.originalOwner.id !== gotchi.owner.id,
       lastChanneledAlchemica: gotchiverseData?.lastChanneledAlchemica,
@@ -139,16 +170,33 @@ export async function fetchAavegotchis(
     const res = await useSubgraph<{ aavegotchis: Aavegotchi[] }>(query);
     return res.aavegotchis;
   } catch (error) {
+    const network = GlobalState.WEB3.state.currentNetwork;
+    // Base soft-launch: never fall back to diamond RPC. Subgraph/proxy failures used to
+    // call allAavegotchisOfOwner + per-gotchi lending reads against public mainnet.base.org
+    // → ABI noise + 429 floods. Wallet gotchis come from subgraph / cartridge, not L1 scan.
+    if (network === 'base' || network === 'robinhood' || network === 'bitcoin') {
+      console.error(
+        '@fetchAavegotchis:ERR (Base) — subgraph failed; skipping contract fallback to avoid RPC 429',
+        error,
+      );
+      return [];
+    }
     console.error('@fetchAavegotchis:ERR', error, 'Fetching from contract...');
     const res = await fetchContractUserAavegotchis(owner, GlobalState.WEB3.state.maticProvider);
-    return res;
+    return res ?? [];
   }
 }
 
 const fetchContractUserAavegotchis = async (owner: string, provider: ethers.providers.Provider) => {
   // fetch all contract owner aavegotchis including portals
   try {
-    const res = await useDiamondCall<AavegotchiObject[]>(provider, 'matic', {
+    const network =
+      GlobalState.WEB3.state.currentNetwork === 'base' ||
+      GlobalState.WEB3.state.currentNetwork === 'robinhood' ||
+      GlobalState.WEB3.state.currentNetwork === 'bitcoin'
+        ? 'base'
+        : 'matic';
+    const res = await useDiamondCall<AavegotchiObject[]>(provider, network, {
       name: 'allAavegotchisOfOwner',
       parameters: [owner],
     });
@@ -200,10 +248,14 @@ export const transformContractRes = async (res: AavegotchiObject): Promise<Aaveg
 // fetch aavegotchiSides from SvgViewFacet aavegotchiDiamond contract
 async function fetchContractAavegotchiSides(tokenId: string) {
   try {
-    // sides only supported for matic
-    const vars = varsForNetwork('matic');
-    const svgContract = new ethers.Contract(vars.aavegotchiDiamond, SvgViewFacet.abi, GlobalState.WEB3.state.globalProvider); // should be vars.aavegotchiDiamond
-    const svgs = await svgContract.getAavegotchiSideSvgs(tokenId); // Shoud be tokenId
+    const network = (GlobalState.WEB3.state.currentNetwork || process.env.REALM_NETWORK || process.env.NETWORK || 'base') as NetworkNames;
+    const vars = varsForNetwork(network);
+    const provider =
+      network === 'matic' && GlobalState.WEB3.state.maticProvider
+        ? GlobalState.WEB3.state.maticProvider
+        : GlobalState.WEB3.state.globalProvider;
+    const svgContract = new ethers.Contract(vars.aavegotchiDiamond, SvgViewFacet.abi, provider);
+    const svgs = await svgContract.getAavegotchiSideSvgs(tokenId);
 
     return svgs;
   } catch (error) {
@@ -228,20 +280,80 @@ export async function fetchAavegotchiURL(gotchiData: SelectedPlayer | Player): P
   if (isTrueSpectator(gotchiData.isSpectator)) return { url: '', sprite: '' };
 
   const id = gotchiData.id;
-  const result = await fetchAavegotchiURLById(id);
+  const selected = gotchiData as SelectedPlayer;
+  const result = await fetchAavegotchiURLById(id, {
+    cartridgeCollateral: selected.cartridgeCollateral || (selected.isCartridgeHero ? parseCartridgeHeroCollateral(id) : undefined),
+    network: selected.network as NetworkNames | undefined,
+    equippedWearables: selected.equippedWearables,
+    traits: selected.withSetsNumericTraits,
+    sourceTokenId: selected.cartridgeSourceTokenId,
+    hauntId: selected.hauntId,
+  });
   return result;
 }
 
-export async function fetchAavegotchiURLById(id: string): Promise<GotchiUrl> {
-  const sideviewArray = await fetchAavegotchiSideSVGs(id);
+export async function fetchAavegotchiURLById(
+  id: string,
+  opts?: {
+    cartridgeCollateral?: string;
+    network?: NetworkNames;
+    equippedWearables?: number[];
+    traits?: number[];
+    sourceTokenId?: string;
+    hauntId?: number;
+  },
+): Promise<GotchiUrl> {
+  const cartridgeCollateral = opts?.cartridgeCollateral || parseCartridgeHeroCollateral(id);
+  const sideviewArray = await fetchAavegotchiSideSVGs(id, opts);
   const urlOptions = { removeShadow: true, removeBackground: true };
 
   // Mutate each aavegotchi side to get the final game result in both svg and url blob format
   const allSides = _.map(sideviewArray, (svg) => _getMutateSVGBloblAavegotchiSVG(svg, urlOptions));
   // console.log(allSides); // Array of objects with url and svg
   // extract the svgs to be combined in _aavegotchiSpriteSVG.
-  const allSvgs = _.map(allSides, ({ svg }) => svg);
-  const sprite = _aavegotchiSpriteSVG(allSvgs, 2);
+  const allSvgs = _.map(allSides, ({ svg }) => svg).filter(Boolean) as string[];
+  // Cartridge / soft-mint: PNG for Phaser. Prefer bg-stripped sides (RH checker must not bake in).
+  let sprite: string;
+  if (cartridgeCollateral) {
+    const coll = collateralFromSimId(cartridgeCollateral);
+    const tryPng = async (sides: string[], label: string) => {
+      const url = await svgSidesToPngSpritesheet(sides, { columns: 2 });
+      console.log(`@fetchAavegotchiURLById png ok (${label})`, id);
+      return url;
+    };
+    const rawSides = (sideviewArray || []).filter((s) => typeof s === 'string' && s.length >= 80);
+    sprite = '';
+    // 1) Mutated sides (shadow + all backgrounds stripped — correct for grass/map)
+    if (allSvgs.length >= 4) {
+      try {
+        sprite = await tryPng(allSvgs, 'compose-mutated');
+      } catch (err) {
+        console.warn('@fetchAavegotchiURLById compose-mutated png failed', id, err);
+      }
+    }
+    // 2) Raw compose sides as last compose attempt
+    if (!sprite && rawSides.length >= 4) {
+      try {
+        sprite = await tryPng(rawSides, 'compose-raw');
+      } catch (err) {
+        console.warn('@fetchAavegotchiURLById compose-raw png failed', id, err);
+      }
+    }
+    // 3) Collateral recolor default (H3 keeps black logo + lime body)
+    if (!sprite && coll) {
+      try {
+        sprite = await tryPng(buildCollateralDefaultSideSvgs(coll), 'recolor-default');
+      } catch (err) {
+        console.warn('@fetchAavegotchiURLById recolor png failed', id, err);
+      }
+    }
+    if (!sprite) {
+      console.warn('@fetchAavegotchiURLById cartridge png failed, using defaultGotchi sheet', id);
+      sprite = getDefaultGotchiURL();
+    }
+  } else {
+    sprite = _aavegotchiSpriteSVG(allSvgs, 2);
+  }
   // console.log('sprite4Sideviews', sprite);
 
   // strippedGotchi = svg;
@@ -271,29 +383,147 @@ export async function fetchAavegotchiURLById(id: string): Promise<GotchiUrl> {
   // strippedGotchi = _getMutateSVGBloblAavegotchiSVG(strippedGotchi, urlOptions);
   // spritesArray.push(strippedGotchi.svg);
   // const sprite = _aavegotchiSpriteSVG(spritesArray, 2);
-  if (!allSides[0]?.url) {
+  // HUD portrait: mutated front (bg stripped). Cartridge: prefer compose front without RH checker.
+  let frontUrl = allSides[0]?.url || '';
+  if (cartridgeCollateral) {
+    const frontSvg =
+      (typeof allSvgs?.[0] === 'string' && allSvgs[0].length >= 80 && allSvgs[0]) ||
+      (typeof sideviewArray?.[0] === 'string' && sideviewArray[0].length >= 80 && sideviewArray[0]) ||
+      '';
+    if (frontSvg) {
+      frontUrl = URL.createObjectURL(new Blob([frontSvg], { type: 'image/svg+xml;charset=utf-8' }));
+    } else {
+      frontUrl = '';
+    }
+  }
+  if (!frontUrl) {
     console.log(`no url for gotchi id ${id}`);
   }
-  return { url: allSides[0].url, sprite };
+  return { url: frontUrl, sprite };
 }
 
 export const getOrFetchAavegotchiURL = async (playerId: string, callback): Promise<void> => {
-  if (scene.textures.exists(playerId) || scene.loadedPlayerIds.includes(playerId)) {
+  const sceneReady = (): boolean => Boolean(scene && scene.textures && scene.load);
+
+  const textureLooksOk = (key: string): boolean => {
+    if (!sceneReady() || !scene.textures.exists(key)) return false;
+    const tex = scene.textures.get(key);
+    if (!tex || tex.key === '__MISSING') return false;
+    // Phaser includes __BASE; a 2×2 sheet should expose ≥4 named frames + base.
+    const total = Number(tex.frameTotal ?? 0);
+    return total >= 4;
+  };
+
+  if (!sceneReady()) {
+    console.warn('getOrFetchAavegotchiURL: scene not ready', playerId);
+    return;
+  }
+
+  if (textureLooksOk(playerId) || scene.loadedPlayerIds?.includes(playerId)) {
     callback(scene.textures.get(playerId));
-  } else {
+    return;
+  }
+
+  // Drop a registered-but-empty/corrupt sheet so we can rebuild (common for bad SVG sheets).
+  if (scene.textures.exists(playerId) && !textureLooksOk(playerId)) {
     try {
-      const playerUrl = await fetchAavegotchiURLById(playerId);
-      scene.load.spritesheet(playerId, playerUrl.sprite, {
+      scene.textures.remove(playerId);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  try {
+      const selected = GlobalState.REALM?.state?.selectedPlayer;
+      const sameAsSelected = selected && String(selected.id) === String(playerId);
+      const simColl =
+        (sameAsSelected && selected.cartridgeCollateral) ||
+        parseCartridgeHeroCollateral(playerId) ||
+        // hero ids like starter-amazon-1 → amazon; also bare brand names
+        (typeof playerId === 'string' && playerId.includes('-')
+          ? playerId.split('-')[1]
+          : undefined);
+      const inferredHaunt =
+        sameAsSelected && selected.hauntId
+          ? selected.hauntId
+          : simColl && isRhH3BrandName(simColl)
+            ? 3
+            : undefined;
+      const playerUrl = await fetchAavegotchiURLById(
+        playerId,
+        sameAsSelected
+          ? {
+              cartridgeCollateral: selected.cartridgeCollateral || parseCartridgeHeroCollateral(playerId) || simColl,
+              network: selected.network as NetworkNames | undefined,
+              equippedWearables: selected.equippedWearables,
+              traits: selected.withSetsNumericTraits,
+              sourceTokenId: selected.cartridgeSourceTokenId,
+              hauntId: selected.hauntId ?? inferredHaunt,
+            }
+          : {
+              cartridgeCollateral: parseCartridgeHeroCollateral(playerId) || simColl,
+              hauntId: inferredHaunt,
+            },
+      );
+      // Await may span scene teardown / map switch — re-check before loader use.
+      if (!sceneReady()) {
+        console.warn('getOrFetchAavegotchiURL: scene gone after fetch', playerId);
+        return;
+      }
+      const spriteUrl = playerUrl?.sprite || getDefaultGotchiURL();
+      scene.load.spritesheet(playerId, spriteUrl, {
         frameWidth: 64,
         frameHeight: 64,
       });
-      scene.load.on(`filecomplete-spritesheet-${playerId}`, (key, type, data) => {
-        callback(scene.textures.get(playerId));
-      });
+      let settled = false;
+      const finish = (tex) => {
+        if (settled) return;
+        settled = true;
+        if (sceneReady()) {
+          scene.load.off(`filecomplete-spritesheet-${playerId}`, onDone);
+          scene.load.off(`loaderror`, onErr);
+        }
+        callback(tex);
+      };
+      const useDefault = () => {
+        console.warn('getOrFetchAavegotchiURL: spritesheet failed, using defaultGotchi', playerId);
+        if (!sceneReady()) return;
+        if (textureLooksOk('defaultGotchi')) {
+          finish(scene.textures.get('defaultGotchi'));
+          return;
+        }
+        scene.load.spritesheet('defaultGotchi', getDefaultGotchiURL(), {
+          frameWidth: 64,
+          frameHeight: 64,
+        });
+        scene.load.once('complete', () => {
+          if (!sceneReady()) return;
+          finish(scene.textures.get('defaultGotchi'));
+        });
+        scene.load.start();
+      };
+      const onDone = () => {
+        if (!sceneReady()) return;
+        if (!textureLooksOk(playerId)) {
+          try {
+            scene.textures.remove(playerId);
+          } catch {
+            /* ignore */
+          }
+          useDefault();
+          return;
+        }
+        finish(scene.textures.get(playerId));
+      };
+      const onErr = (file?: { key?: string }) => {
+        if (file?.key && file.key !== playerId) return;
+        useDefault();
+      };
+      scene.load.on(`filecomplete-spritesheet-${playerId}`, onDone);
+      scene.load.on('loaderror', onErr);
       scene.load.start();
-    } catch (err) {
-      console.error('getOrFetchAavegotchiURL:ERR', err);
-    }
+  } catch (err) {
+    console.error('getOrFetchAavegotchiURL:ERR', err);
   }
 };
 
@@ -329,7 +559,48 @@ export const getSpectator = (currentAccount: string): Aavegotchi => {
   };
 };
 
-export const fetchAavegotchiSideSVGs = async (id: string): Promise<string[]> => {
+export const fetchAavegotchiSideSVGs = async (
+  id: string,
+  opts?: {
+    cartridgeCollateral?: string;
+    network?: NetworkNames;
+    equippedWearables?: number[];
+    traits?: number[];
+    sourceTokenId?: string;
+    hauntId?: number;
+  },
+): Promise<string[]> => {
+  // Soft-launch cartridge hero — Base preview art (+ equipped cWearables).
+  const simCollateral = opts?.cartridgeCollateral || parseCartridgeHeroCollateral(id);
+  if (simCollateral) {
+    const equipKey = (opts?.equippedWearables || []).map((n) => Number(n) || 0).join(',');
+    const traitKey = (opts?.traits || []).map((n) => traitNumber(n, 50)).join(',');
+    const sourceKey = String(opts?.sourceTokenId || '');
+    const hauntKey =
+      Number(opts?.hauntId) === 3 ? 'h3' : Number(opts?.hauntId) === 2 ? 'h2' : Number(opts?.hauntId) === 1 ? 'h1' : 'h?';
+    // v22: preserve multi-color collaterals (WBTC orange) while keeping solid H3 black logos
+    const cacheKey = `cartridge:base-sides-v22:${simCollateral}:src${sourceKey}:${hauntKey}:w${equipKey}:t${traitKey}`;
+    if (GlobalState.CHAT.state.gotchiSides[cacheKey]) {
+      return GlobalState.CHAT.state.gotchiSides[cacheKey];
+    }
+    const collateral = collateralFromSimId(simCollateral);
+    if (collateral) {
+      const svgs = await fetchCartridgeHeroSideSVGs(
+        collateral,
+        opts?.network,
+        opts?.equippedWearables,
+        opts?.traits,
+        opts?.sourceTokenId,
+        opts?.hauntId,
+      );
+      GlobalState.CHAT.dispatch({
+        type: 'PUSH_GOTCHI_SIDES',
+        gotchiSides: { [cacheKey]: svgs, [id]: svgs },
+      });
+      return svgs;
+    }
+  }
+
   // gotchi is Nakey or has wrong id number return defaultGotchi.
   if (isNaN(Number(id)) || id.includes('0x')) return defaultGotchi;
   // Try ChatContext first we're storing the unmutated svgs there.
@@ -345,7 +616,10 @@ export const fetchAavegotchiSideSVGs = async (id: string): Promise<string[]> => 
         subgraphQuery,
         aavegotchiSvgSubgraph,
       );
-      const sideviews = res.aavegotchis[0];
+      const sideviews = res?.aavegotchis?.[0];
+      if (!sideviews?.svg) {
+        throw new Error(`No SVG sides for gotchi ${id} on ${aavegotchiSvgSubgraph}`);
+      }
       svgs = [sideviews.svg, sideviews.left, sideviews.right, sideviews.back];
     } catch (error) {
       console.warn(`@fetchAavegotchiSideSVGs:Failed to fetch gotchi ${id} sides from subgraph.`, error);
@@ -388,25 +662,79 @@ export async function fetchAavegotchiSvg(id: string, currentNetwork: NetworkName
 }
 
 export function getGotchiData(
-  gotchi: AavegotchiObject | Aavegotchi,
+  gotchi: AavegotchiObject | Aavegotchi | GotchiverseAavegotchi,
   currentNetwork: NetworkNames,
   currentAccount: string,
   isDemoMode: boolean,
 ): SelectedPlayer {
   const { isSpectator, name, collateral, equippedWearables } = gotchi;
+  const cartridgeHero = gotchi as GotchiverseAavegotchi;
+  const isCartridgeHero = Boolean(cartridgeHero.isCartridgeHero);
+  const cartridgeCollateral =
+    cartridgeHero.cartridgeCollateral ||
+    (isCartridgeHero ? parseCartridgeHeroCollateral(String(cartridgeHero.id || '')) : undefined) ||
+    undefined;
+  const cartridgeSourceTokenId = cartridgeHero.cartridgeSourceTokenId || undefined;
+  const hauntId =
+    cartridgeHero.hauntId === 1 || cartridgeHero.hauntId === 2
+      ? cartridgeHero.hauntId
+      : (() => {
+          if (!isCartridgeHero) return undefined;
+          const name = String(
+            collateralFromSimId(cartridgeCollateral)?.name || cartridgeCollateral || '',
+          )
+            .trim()
+            .toLowerCase();
+          if (
+            name === 'amwbtc' ||
+            name === 'amwmatic' ||
+            name.startsWith('am') ||
+            name === 'wbtc' ||
+            name === 'matic'
+          ) {
+            return 2;
+          }
+          return undefined;
+        })();
 
   let collateralColor;
   let rightHand;
   let leftHand;
 
   if (!isSpectator) {
-    collateralColor = collateralByAddress(currentNetwork, collateral).primaryColor;
-    rightHand = getHandWearables(equippedWearables[5]);
-    leftHand = getHandWearables(equippedWearables[4]);
+    if (isCartridgeHero) {
+      const coll = collateralFromSimId(cartridgeCollateral);
+      collateralColor = coll?.primaryColor || '#64438E';
+      rightHand = getHandWearables(equippedWearables?.[5] || 0);
+      leftHand = getHandWearables(equippedWearables?.[4] || 0);
+    } else {
+      collateralColor = collateralByAddress(currentNetwork, collateral).primaryColor;
+      rightHand = getHandWearables(equippedWearables[5]);
+      leftHand = getHandWearables(equippedWearables[4]);
+    }
   }
 
+  const authToken = typeof localStorage !== 'undefined' ? localStorage.getItem('authToken') || '' : '';
+
+  const rawTraits =
+    (gotchi as GotchiverseAavegotchi).withSetsNumericTraits ||
+    (gotchi as GotchiverseAavegotchi).numericTraits;
+  const withSetsNumericTraits: SelectedPlayer['withSetsNumericTraits'] =
+    Array.isArray(rawTraits) && rawTraits.length >= 4
+      ? [
+          traitNumber(rawTraits[0], 50),
+          traitNumber(rawTraits[1], 50),
+          traitNumber(rawTraits[2], 50),
+          traitNumber(rawTraits[3], 50),
+          traitNumber(rawTraits[4], 50),
+          traitNumber(rawTraits[5], 50),
+        ]
+      : isCartridgeHero || Boolean(gotchi.isSpectator)
+        ? [50, 50, 50, 50, 50, 50]
+        : undefined;
+
   return {
-    authToken: '',
+    authToken,
     isSpectator: gotchi.isSpectator,
     id: 'tokenId' in gotchi ? gotchi.tokenId.toString() : gotchi.id,
     name,
@@ -418,6 +746,14 @@ export function getGotchiData(
     collateralColor,
     rightHand,
     leftHand,
+    isCartridgeHero: isCartridgeHero || undefined,
+    cartridgeCollateral,
+    cartridgeSourceTokenId,
+    hauntId,
+    equippedWearables: isCartridgeHero
+      ? ((Array.isArray(equippedWearables) ? equippedWearables : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) as number[])
+      : undefined,
+    withSetsNumericTraits,
   };
 }
 
@@ -448,6 +784,81 @@ export async function getGotchiCombatTraits(account: string, map: 'citaadel' | '
   } catch (err) {
     return null;
   }
+}
+
+/**
+ * Client combat preview aligned with realm-server combatStats.ts / GAME_CONFIG
+ * (Bible Ch.2 trait mappings; traits-only — no wearables).
+ */
+export function computeClientCombatTraits(
+  gotchi: Aavegotchi | GotchiverseAavegotchi | { withSetsNumericTraits?: number[]; withSetsRarityScore?: string | number },
+) {
+  const traits = gotchi.withSetsNumericTraits || [50, 50, 50, 50, 50, 50];
+  const nrg = Number(traits[0]);
+  const agg = Number(traits[1]);
+  const spk = Number(traits[2]);
+  const brn = Number(traits[3]);
+  const NRG = Number.isFinite(nrg) ? Math.min(99, Math.max(0, Math.round(nrg))) : 50;
+  const AGG = Number.isFinite(agg) ? Math.min(99, Math.max(0, Math.round(agg))) : 50;
+  const SPK = Number.isFinite(spk) ? Math.min(99, Math.max(0, Math.round(spk))) : 50;
+  const BRN = Number.isFinite(brn) ? Math.min(99, Math.max(0, Math.round(brn))) : 50;
+  const brs = Number(gotchi.withSetsRarityScore) || 0;
+
+  // Match shared.utils.api getPlayerMaxHealth / getPlayerMaxAP
+  let maxHealth = 1000;
+  if (NRG < 50) maxHealth += 10 * (50 - NRG);
+  maxHealth = Math.min(2500, maxHealth);
+
+  let maxAP = 100;
+  if (NRG > 50) maxAP += 1 * (NRG - 49);
+  maxAP = Math.min(500, maxAP);
+
+  // Defense: AGG < 50; Melee: BRN < 50; Ranged: BRN > 50 (same as server)
+  let defense = 0;
+  if (AGG < 50) defense += 50 - AGG;
+
+  let meleePower = 0;
+  if (BRN < 50) meleePower = Math.round(1.5 * (50 - BRN));
+
+  let rangedPower = 0;
+  if (BRN > 50) rangedPower = 1 * (BRN - 49);
+
+  const evasion = 0; // baseEvasion; SPK≥50 raises luck for evade rolls
+  let luck = 1;
+  if (SPK >= 50) luck = Number((1 + 0.005 * (SPK - 50)).toFixed(3));
+
+  let attackSpeed = 1;
+  if (AGG > 50) attackSpeed += 0.01 * (AGG - 49);
+  attackSpeed = Math.min(2, attackSpeed);
+
+  let healthRegenAmount = 7.5;
+  let apRegenAmount = 3;
+  if (SPK < 50) {
+    const regenMult = 1 + 0.02 * (50 - SPK);
+    healthRegenAmount *= regenMult;
+    apRegenAmount *= regenMult;
+  }
+
+  const alchemicaCarryingCapacity = Math.max(250, Math.ceil(100 * Math.pow(Math.max(brs, 300) / 300, 2)));
+
+  const calculatedDefense = defense * 0.005;
+  const damageReduction = Number(Math.min(1, calculatedDefense / (1 + calculatedDefense)).toFixed(3));
+
+  return {
+    maxHealth,
+    maxAP,
+    healthRegenAmount: Number(healthRegenAmount.toFixed(2)),
+    apRegenAmount: Number(apRegenAmount.toFixed(2)),
+    alchemicaCarryingCapacity,
+    evasion,
+    meleePower,
+    rangedPower,
+    defense,
+    damageReduction,
+    attackSpeed: Number(attackSpeed.toFixed(2)),
+    luck,
+    wearableTraitBonuses: {},
+  };
 }
 
 export function setAavegtochiToLocalStorage(gotchiData: SelectedPlayer, backgroundColor, isAavegotchiLent, ownedParcels) {
@@ -877,16 +1288,64 @@ export const renderSpiritForce = (amount: string, collateral: string) => {
   if (!collateral) {
     return '';
   }
+  const raw = String(collateral).trim();
+  const rawLower = raw.toLowerCase();
+  const safeAmount = amount || '0';
+
   const name = Object.keys(collateralObjects).find((key) => {
     const addresses = collateralObjects[key];
 
     // CHANGED - To allow for Matic gotchis on test networks
     // return addresses[currentNetwork || 'matic'].toLowerCase() === collateral.toLowerCase();
-    return addresses.matic.toLowerCase() === collateral.toLowerCase();
+    return addresses.matic?.toLowerCase() === rawLower || addresses.main?.toLowerCase() === rawLower;
   });
-  const collateralObject: CollateralObject = collateralObjects[name];
-  const decimals = collateralObject.decimals;
-  return `${Number(formatUnits(amount, decimals)).toFixed(4)} ${name}`;
+
+  if (name && collateralObjects[name]) {
+    const collateralObject: CollateralObject = collateralObjects[name];
+    const decimals = collateralObject.decimals ?? 18;
+    try {
+      return `${Number(formatUnits(safeAmount, decimals)).toFixed(4)} ${name}`;
+    } catch {
+      return `0.0000 ${name}`;
+    }
+  }
+
+  // RH H3 brand cAavegotchis use placeholder matic addresses / brand names not in vars.collateralObjects
+  const rh = getRhH3Collaterals().find(
+    (c) =>
+      c.name.toLowerCase() === rawLower ||
+      (c.maticDisplay || '').toLowerCase() === rawLower ||
+      (c.maticAddress || '').toLowerCase() === rawLower ||
+      (c.mainnetAddress || '').toLowerCase() === rawLower,
+  );
+  if (rh) {
+    const label = rh.maticDisplay || rh.name;
+    const decimals = rh.decimals ?? 18;
+    try {
+      return `${Number(formatUnits(safeAmount, decimals)).toFixed(4)} ${label}`;
+    } catch {
+      return `0.0000 ${label}`;
+    }
+  }
+
+  // Sim id (e.g. "amazon", "dai") via cartridge helper
+  const fromSim = collateralFromSimId(raw);
+  if (fromSim) {
+    const label = fromSim.maticDisplay || fromSim.name;
+    const decimals = fromSim.decimals ?? 18;
+    try {
+      return `${Number(formatUnits(safeAmount, decimals)).toFixed(4)} ${label}`;
+    } catch {
+      return `0.0000 ${label}`;
+    }
+  }
+
+  // Unknown collateral — never crash details panel
+  try {
+    return `${Number(formatUnits(safeAmount, 18)).toFixed(4)}`;
+  } catch {
+    return safeAmount;
+  }
 };
 
 export const formatTimeLeft = (seconds: number) => {

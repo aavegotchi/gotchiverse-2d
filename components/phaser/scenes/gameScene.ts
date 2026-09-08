@@ -74,6 +74,13 @@ export const getGameScene = (type: SceneType, loadedCallback: () => void) => {
       Players.init();
       Enemies.init();
       Quests.init();
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const FoundryNodes = require('components/phaser/FoundryNodes').default;
+        FoundryNodes.init();
+      } catch (e) {
+        console.warn('@gameScene FoundryNodes init skipped', e);
+      }
     },
 
     preload: async function () {
@@ -84,7 +91,7 @@ export const getGameScene = (type: SceneType, loadedCallback: () => void) => {
       });
 
       await AssetsController.loadPlugins();
-      await AssetsController.loadMap('citaadel');
+      await AssetsController.loadMap(type);
       await AssetsController.loadExtra();
       await AssetsController.startDynamicLoad();
 
@@ -94,7 +101,8 @@ export const getGameScene = (type: SceneType, loadedCallback: () => void) => {
           frameHeight: 64,
         });
       }
-      if (GlobalState.GAME.state.gameConfig.enableNakedGotchis) {
+      // Always have a body fallback — cartridge SVG sheets can fail as Phaser __MISSING.
+      if (!this.textures.exists('defaultGotchi')) {
         this.load.spritesheet('defaultGotchi', getDefaultGotchiURL(), {
           frameWidth: 64,
           frameHeight: 64,
@@ -140,10 +148,8 @@ export const getGameScene = (type: SceneType, loadedCallback: () => void) => {
 
       this.scale.on('resize', function () {
         throttleZoomResize();
-        if (scene.minimapCam && GameController.MAP === 'citaadel') {
-          // adjust minimap position
-          const ypos = Number(window.innerWidth) > 1400 ? 70 : 60;
-          scene.minimapCam?.setPosition(scene.minimapCam.x, ypos);
+        if (scene.minimapCam) {
+          MapController.syncMinimapViewport();
         }
       });
     },

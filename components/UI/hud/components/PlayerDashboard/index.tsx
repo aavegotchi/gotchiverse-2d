@@ -127,7 +127,7 @@ const initialTraitDetails: TraitDetails[] = [
 ];
 
 export const PlayerDashboard = (): JSX.Element => {
-  const [{ selectedPlayer, alchemica, userTraits, userTraitsBases, userWearableTraitBonuses, health }] = useRealm();
+  const [{ selectedPlayer, alchemica, userTraits, userTraitsBases, userWearableTraitBonuses, health, gotchiUrl }] = useRealm();
   const [isExtended, setIsExtended] = useState<boolean>(true);
   const [isTooltipVisible, setTooltipVisible] = useState<boolean>(false);
   const isArena = GameController.MAP === 'aarena';
@@ -175,6 +175,11 @@ export const PlayerDashboard = (): JSX.Element => {
   }, []);
 
   const borderColor = useMemo(() => (isArena ? 'var(--col-yellow-100)' : 'var(--col-pink-350)'), [isArena]);
+  const [avatarImgFailed, setAvatarImgFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarImgFailed(false);
+  }, [selectedPlayer?.id, gotchiUrl?.url]);
 
   return (
     <>
@@ -185,7 +190,34 @@ export const PlayerDashboard = (): JSX.Element => {
           <div className="flex items-stretch justify-between relative">
             <div className="gotchi-traits-container flex relative" onMouseEnter={handleTooltipEnter} onMouseLeave={handleTooltipLeave}>
               <div className="image-wrapper">
-                <GotchiSVG tokenId={selectedPlayer.id} height={12} isSpectator={false} />
+                {/* Cartridge / soft-mint: always compose via GotchiSVG (same as select cards).
+                    Mutated blob URLs from fetchAavegotchiURL often fail as <img> for haunt-2 compose. */}
+                {gotchiUrl?.url &&
+                !selectedPlayer.isCartridgeHero &&
+                !selectedPlayer.cartridgeCollateral &&
+                !avatarImgFailed ? (
+                  <div style={{ height: '12rem', width: '12rem', position: 'relative' }}>
+                    <Image
+                      alt=""
+                      src={gotchiUrl.url}
+                      layout="fill"
+                      objectFit="contain"
+                      unoptimized={gotchiUrl.url.startsWith('blob:') || gotchiUrl.url.startsWith('data:')}
+                      onError={() => setAvatarImgFailed(true)}
+                    />
+                  </div>
+                ) : (
+                  <GotchiSVG
+                    tokenId={selectedPlayer.id}
+                    height={12}
+                    isSpectator={false}
+                    equippedWearables={selectedPlayer.equippedWearables}
+                    traits={selectedPlayer.withSetsNumericTraits}
+                    cartridgeCollateral={selectedPlayer.cartridgeCollateral}
+                    hauntId={selectedPlayer.hauntId}
+                    sourceTokenId={selectedPlayer.cartridgeSourceTokenId}
+                  />
+                )}
               </div>
               <div className={`traits-wrapper  ${!isExtended ? 'short' : ''}`}>
                 {_.map(
@@ -240,7 +272,7 @@ export const PlayerDashboard = (): JSX.Element => {
                             return (
                               <div key={key} className="alchemica flex">
                                 <div className="alchemica-item-image-wrapper">
-                                  <Image alt="" src={getAlchemicaIcon(key)} objectFit="contain" />
+                                  <Image alt="" src={getAlchemicaIcon(key)} layout="fill" objectFit="contain" />
                                 </div>
                                 <span className={`alchemica-value ${key}`}>
                                   {formatAlchemicaValue(alchemica?.[key] ? Number(alchemica[key]) : 0)}

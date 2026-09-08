@@ -3,10 +3,12 @@ import css from 'styled-jsx/css';
 export default css`
   .details-container {
     position: relative;
+    flex: 0 0 auto;
   }
   .select-panel-title {
-    font-family: 'Kimberley Bl';
-    font-size: 4.6rem;
+    font-family: Pixelar, sans-serif;
+    font-size: 5.2rem;
+    line-height: 1;
     text-transform: uppercase;
     background: -webkit-linear-gradient(#ffa24d, #ffe600);
     filter: drop-shadow(0px 0px 4px rgba(0, 0, 0, 0.6));
@@ -33,9 +35,107 @@ export default css`
     padding: 0;
     height: 3.5rem;
   }
+
+  .wearables-caption {
+    margin: 0.4rem 0 0.8rem;
+    font-size: 1.4rem;
+    line-height: 1.3;
+    color: var(--col-info-200);
+  }
+
+  .gotchi-list-inner.paarcels-manage .paarcel-card-row {
+    grid-column: 1 / -1;
+    min-height: 7.2rem;
+    font-size: 0.9rem;
+  }
+
+  .gotchi-list-inner.paarcels-manage .paarcel-stats-bar {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-height: 0;
+  }
+
+  .paarcel-stats-inner {
+    width: 100%;
+    border-radius: 0.4rem;
+    border: 0.25rem solid #5eead4;
+    background: rgba(8, 40, 50, 0.88);
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 1.2rem;
+    padding: 0.55rem 1rem;
+    box-shadow: 0 0 0.6rem rgba(94, 234, 212, 0.25);
+  }
+
+  .paarcel-stats-total-wrap {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.55rem;
+  }
+
+  .paarcel-stats-total-label {
+    margin: 0;
+    font-family: Pixelar, sans-serif;
+    font-size: 1.5rem;
+    line-height: 1;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(200, 255, 245, 0.85);
+  }
+
+  .paarcel-stats-total {
+    margin: 0;
+    font-family: Pixelar, sans-serif;
+    font-size: 2.4rem;
+    line-height: 1;
+    color: #fff;
+    text-shadow: 0 0 6px rgba(0, 0, 0, 0.55);
+  }
+
+  .paarcel-stats-divider {
+    width: 0.15rem;
+    align-self: stretch;
+    min-height: 1.6rem;
+    background: rgba(94, 234, 212, 0.45);
+    flex: 0 0 auto;
+  }
+
+  .paarcel-stats-breakdown {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.85rem 1.2rem;
+    margin: 0;
+  }
+
+  .paarcel-stats-breakdown .stat {
+    font-family: Pixelar, sans-serif;
+    font-size: 1.35rem;
+    color: #fff;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.3rem;
+  }
+
+  .paarcel-stats-breakdown .stat em {
+    font-style: normal;
+    font-weight: 700;
+  }
+
+  .paarcel-stats-breakdown .stat.h em {
+    color: #3b9eff;
+  }
+  .paarcel-stats-breakdown .stat.r em {
+    color: #3dd68c;
+  }
+  .paarcel-stats-breakdown .stat.s em {
+    color: #ff7ae9;
+  }
   @media (max-width: 1023px) {
     .select-panel-title {
-      font-size: 2.8rem;
+      font-size: 3.2rem;
     }
     .filter-section {
       margin-top: 0.5rem;
@@ -43,7 +143,7 @@ export default css`
   }
   @media (max-width: 1199px) {
     .select-panel-title {
-      font-size: 3.6rem;
+      font-size: 4.2rem;
     }
     .filter-section {
       margin-top: 1rem;

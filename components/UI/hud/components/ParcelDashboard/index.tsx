@@ -13,6 +13,7 @@ import {
   formatTimeLeft,
   getCapacities,
   getClaimableAlchemica,
+  getContractGotchiLastChannel,
   getContractParcelLastChannel,
   getContractParcelLastClaimded,
   getHarvestRates,
@@ -20,10 +21,20 @@ import {
   getParcelCurrentRound,
   getRemainingAlchemica,
   getTotalClaimed,
+  secondsUntilGotchiCanChannel,
   secondsUntilParcelCanChannel,
   secondsUntilParcelCanClaim,
   surveyParcel,
 } from 'helpers/parcels.helper';
+import {
+  channelAlchemicaLocally,
+  getSoftGotchiLastChanneled,
+  getSoftParcelLastChanneled,
+  isCParcelInInventory,
+  isSoftLaunchChannel,
+  resolveOnChainGotchiId,
+  resolveOnChainParcelId,
+} from 'helpers/softChannel.helper';
 import { useEffect, useState } from 'react';
 import { getInstallationIdDataById, getInstallationTypeById } from 'shared_code/utils/shared.utils.installations';
 import installationTypes from 'shared_code/data/installations.json';
@@ -42,7 +53,10 @@ import { getContract } from 'web3/contract';
 import GameController from 'components/controllers/GameController';
 import { AlchemicaBalances, AlchemicaStats, InstallationCard, Modal } from 'components/UI/component';
 import { useGame } from 'contexts/GameContext';
+import { useUser } from 'contexts/UserContext';
+import { getUserAlchemicaBalances } from 'helpers/gotchi.helper';
 import GlobalState from 'contexts/GlobalState';
+import { FoundryStore } from 'helpers/foundry';
 let channelInterval;
 let claimInterval;
 
@@ -54,10 +68,16 @@ export const ParcelDashboard = (): JSX.Element => {
   const [{ parcelDashboardState, accessRightsState }, uiDispatch] = useUI();
   const [{ ethersSigner, currentNetwork, globalProvider }] = useWeb3();
   const [{ selectedPlayer, ownedParcels }, realmDispatch] = useRealm();
+  const [{ alchemicaBalance, userAavegotchis, ownedParcels: userOwnedParcels, parcelInventory }, userDispatch] = useUser();
   const [, notificationDispatch] = useNotification();
   const [{ scene }, phaserDispatch] = usePhaser();
   const { oops } = useAavegotchiSound();
   const [{ gameConfig }] = useGame();
+
+  const foundryEnabled =
+    Boolean((gameConfig as { enableParcelFoundryPoC?: boolean })?.enableParcelFoundryPoC) ||
+    process.env.NEXT_PUBLIC_ENABLE_FOUNDRY_POC === 'true';
+  const [foundryState, setFoundryState] = useState(() => FoundryStore.getState());
 
   const [channelLoading, setChannelLoading] = useState(false);
   const [claimLoading, setClaimLoading] = useState(false);
@@ -80,8 +100,14 @@ export const ParcelDashboard = (): JSX.Element => {
   const [rates, setRates] = useState<number[]>();
   const [capacities, setCapacities] = useState<number[]>();
 
-  const [secondsUntilChannel, setSecondsUntilChannel] = useState<number>();
+  const [secondsUntilParcelChannel, setSecondsUntilParcelChannel] = useState<number>();
+  const [secondsUntilGotchiChannel, setSecondsUntilGotchiChannel] = useState<number>();
+  const [gotchiLastChanneledStr, setGotchiLastChanneledStr] = useState<string>('0');
   const [secondsUntilClaim, setSecondsUntilClaim] = useState<number>();
+
+  /** Parcel altar cooldown OR gotchi daily UTC lock — UI previously only checked parcel. */
+  const secondsUntilChannel = Math.max(secondsUntilParcelChannel || 0, secondsUntilGotchiChannel || 0);
+  const channelBlockedByGotchi = (secondsUntilGotchiChannel || 0) > (secondsUntilParcelChannel || 0);
 
   const alchemicas: Tokens[] = ['fud', 'fomo', 'alpha', 'kek'];
 
@@ -99,8 +125,48 @@ export const ParcelDashboard = (): JSX.Element => {
       setRates(undefined);
       setCapacities(undefined);
       setSurveyRound(undefined);
+      setSecondsUntilParcelChannel(undefined);
+      setSecondsUntilGotchiChannel(undefined);
+      setGotchiLastChanneledStr('0');
     }
   }, [parcelDashboardState]);
+
+  useEffect(() => {
+    if (!parcelDashboardState.open || selectedPlayer?.id == null) return;
+    const onChainId = resolveOnChainGotchiId(selectedPlayer);
+    const soft = isSoftLaunchChannel(realmId);
+    // Soft path uses cartridge id; on-chain path uses bound L1 id when wallet owns it.
+    const gotchiKey = soft || onChainId == null ? selectedPlayer.id : onChainId;
+    if (!soft && (onChainId == null || !globalProvider || !currentNetwork)) return;
+    void getSetGotchiChannelTime(gotchiKey);
+  }, [
+    parcelDashboardState.open,
+    globalProvider,
+    currentNetwork,
+    selectedPlayer?.id,
+    selectedPlayer?.cartridgeSourceTokenId,
+    selectedPlayer?.isCartridgeHero,
+    userAavegotchis,
+    userOwnedParcels,
+    ownedParcels,
+    parcelInventory,
+    realmId,
+  ]);
+
+  // Tick gotchi UTC countdown while dashboard is open
+  useEffect(() => {
+    if (!parcelDashboardState.open) return;
+    const id = setInterval(() => {
+      setSecondsUntilGotchiChannel(secondsUntilGotchiCanChannel(gotchiLastChanneledStr) || 0);
+    }, 60 * 1000);
+    return () => clearInterval(id);
+  }, [parcelDashboardState.open, gotchiLastChanneledStr]);
+
+  useEffect(() => {
+    if (!foundryEnabled) return;
+    setFoundryState(FoundryStore.getState());
+    return FoundryStore.subscribe(setFoundryState);
+  }, [foundryEnabled]);
 
   const handleClose = () => {
     uiDispatch({
@@ -147,7 +213,10 @@ export const ParcelDashboard = (): JSX.Element => {
 
   // get Current alchemica data related to reservoir states
   const getAndSetAlchemicaData = async (realmId: number) => {
-    const claimable = await getClaimableAlchemica(ethersSigner, currentNetwork, realmId);
+    const reader = globalProvider || ethersSigner;
+    if (!reader || !currentNetwork) return;
+
+    const claimable = await getClaimableAlchemica(reader, currentNetwork, realmId);
     // console.log('claimable', claimable);
     if (claimable) {
       setCollected(claimable);
@@ -156,17 +225,19 @@ export const ParcelDashboard = (): JSX.Element => {
       // console.log('enoughToClaim', !!enoughToClaim);
     }
 
-    const remaining = await getRemainingAlchemica(ethersSigner, currentNetwork, realmId);
+    const remaining = await getRemainingAlchemica(reader, currentNetwork, realmId);
     // console.log('remaining', remaining);
     if (remaining) setRemaining(remaining);
 
-    const totalClaimed = await getTotalClaimed(ethersSigner, currentNetwork, realmId);
+    const totalClaimed = await getTotalClaimed(reader, currentNetwork, realmId);
     // console.log('totalClaimed', totalClaimed);
     if (totalClaimed) setTotalClaimed(totalClaimed);
 
-    const surveying = await getIsSurveying(globalProvider, currentNetwork, realmId);
-    // console.log('surveying', surveying);
-    setIsSurveying(surveying);
+    if (globalProvider) {
+      const surveying = await getIsSurveying(globalProvider, currentNetwork, realmId);
+      // console.log('surveying', surveying);
+      setIsSurveying(surveying);
+    }
 
     if (totalClaimed && remaining) {
       const hasSurveyed = _.sum(totalClaimed) + _.sum(remaining) !== 0;
@@ -174,17 +245,20 @@ export const ParcelDashboard = (): JSX.Element => {
       setHasSurveyed(hasSurveyed);
     }
 
-    const capacities = await getCapacities(ethersSigner, currentNetwork, realmId);
+    const capacities = await getCapacities(reader, currentNetwork, realmId);
     if (capacities) setHasReservoirs(_.sum(capacities) !== 0);
   };
 
-  // current reservoirs/hervesters data
+  // current reservoirs/harvesters data
   const getAndSetHarvestingData = async (realmId: number) => {
-    const rates = await getHarvestRates(ethersSigner, currentNetwork, realmId);
+    const reader = globalProvider || ethersSigner;
+    if (!reader || !currentNetwork) return;
+
+    const rates = await getHarvestRates(reader, currentNetwork, realmId);
     // console.log('rates', rates);
     if (rates) setRates(rates);
 
-    const capacities = await getCapacities(ethersSigner, currentNetwork, realmId);
+    const capacities = await getCapacities(reader, currentNetwork, realmId);
     // console.log('capacities', capacities);
     if (capacities) setCapacities(capacities);
   };
@@ -192,22 +266,40 @@ export const ParcelDashboard = (): JSX.Element => {
   const getSetChannelTime = async (realmId: number, installationId: number) => {
     if (!installationId || !realmId) return;
 
-    const parcelLastChannel = await getContractParcelLastChannel(globalProvider, currentNetwork, realmId);
-    // console.log('parcelLastChannel', parcelLastChannel);
-    const secondsUntilChannel = secondsUntilParcelCanChannel(parcelLastChannel, installationId.toString());
-    // console.log('secondsUntilChannel', secondsUntilChannel);
-    setSecondsUntilChannel(secondsUntilChannel);
+    const soft = isSoftLaunchChannel(realmId);
+    const parcelLastChannel = soft
+      ? getSoftParcelLastChanneled(realmId)
+      : await getContractParcelLastChannel(globalProvider, currentNetwork, realmId);
+    const lastChanneledStr = parcelLastChannel != null ? parcelLastChannel.toString() : '0';
+    const parcelSeconds = secondsUntilParcelCanChannel(lastChanneledStr, installationId.toString()) || 0;
+    setSecondsUntilParcelChannel(parcelSeconds);
 
-    // Reset Aaltar Icon
-    if (scene && parcelLastChannel) Installations.updateParcelLastChannel(parcelDashboardState.altarId, parcelLastChannel.toString());
+    // Reset Aaltar Icon (including never-channeled `0`)
+    if (scene && parcelDashboardState.altarId) {
+      Installations.updateParcelLastChannel(parcelDashboardState.altarId, lastChanneledStr);
+    }
 
     if (channelInterval) clearInterval(channelInterval);
     channelInterval = setInterval(() => {
-      const secondsUntilChannel = secondsUntilParcelCanChannel(currentNetwork, parcelLastChannel);
-      // console.log('secondsUntilChannel', secondsUntilChannel);
-      setSecondsUntilChannel(secondsUntilChannel);
-      if (secondsUntilChannel === 0) clearInterval(channelInterval);
+      const nextParcel = secondsUntilParcelCanChannel(lastChanneledStr, installationId.toString()) || 0;
+      setSecondsUntilParcelChannel(nextParcel);
+      if (nextParcel === 0) clearInterval(channelInterval);
     }, 60 * 1000);
+  };
+
+  const getSetGotchiChannelTime = async (gotchiId: string | number) => {
+    if (gotchiId == null || gotchiId === '') return;
+    const soft = isSoftLaunchChannel(realmId);
+    if (soft) {
+      const gotchiLast = getSoftGotchiLastChanneled(gotchiId);
+      setGotchiLastChanneledStr(gotchiLast);
+      setSecondsUntilGotchiChannel(secondsUntilGotchiCanChannel(gotchiLast) || 0);
+      return;
+    }
+    if (!globalProvider || !currentNetwork) return;
+    const gotchiLast = await getContractGotchiLastChannel(globalProvider, currentNetwork, gotchiId);
+    setGotchiLastChanneledStr(gotchiLast);
+    setSecondsUntilGotchiChannel(secondsUntilGotchiCanChannel(gotchiLast) || 0);
   };
 
   const getSetClaimTime = async (realmId: number) => {
@@ -235,33 +327,160 @@ export const ParcelDashboard = (): JSX.Element => {
 
   // CALLS
   const handleChannel = async () => {
-    const channelContract: ChannelData = {
-      realmId: realmId,
-      gotchiId: Number(selectedPlayer.id),
-    };
-    setChannelLoading(true);
-    const results = calculateChannellingResults({
-      altarId: parcelDashboardState.altarId,
-      playerId: selectedPlayer.id,
-    });
+    const soft = isSoftLaunchChannel(realmId);
+    const onChainGotchiId = resolveOnChainGotchiId(selectedPlayer);
+    const onChainParcelId = resolveOnChainParcelId(realmId);
 
-    console.log('Will channel:', results);
+    if (!soft) {
+      if (!ethersSigner || !currentNetwork) {
+        oops();
+        showNotificationWithTimeout(notificationDispatch, {
+          type: 'error',
+          message: 'Wallet not connected. Connect on Base and try again.',
+          options: { sound: true },
+        });
+        return;
+      }
+      if (currentNetwork !== 'base' && currentNetwork !== 'mumbai' && currentNetwork !== 'matic') {
+        oops();
+        showNotificationWithTimeout(notificationDispatch, {
+          type: 'error',
+          message: `Wrong network (${currentNetwork}). Switch to Base and try again.`,
+          options: { sound: true },
+        });
+        return;
+      }
+      if (onChainGotchiId == null) {
+        oops();
+        showNotificationWithTimeout(notificationDispatch, {
+          type: 'error',
+          message: selectedPlayer?.isCartridgeHero
+            ? 'Bind a matching L1 Aavegotchi in this wallet to channel on-chain as your cAavegotchi.'
+            : 'No Aavegotchi selected for on-chain channeling.',
+          options: { sound: true },
+        });
+        return;
+      }
+      if (onChainParcelId == null) {
+        oops();
+        showNotificationWithTimeout(notificationDispatch, {
+          type: 'error',
+          message: isCParcelInInventory(realmId)
+            ? 'This cParcel is not owned by your wallet as an L1 REALM parcel. Own the matching parcel to channel on-chain.'
+            : 'Parcel id missing for on-chain channeling.',
+          options: { sound: true },
+        });
+        return;
+      }
+    }
+
+    if (selectedPlayer?.id == null || selectedPlayer?.id === '') {
+      oops();
+      showNotificationWithTimeout(notificationDispatch, {
+        type: 'error',
+        message: 'No Aavegotchi selected.',
+        options: { sound: true },
+      });
+      return;
+    }
+    if (realmId == null) {
+      oops();
+      showNotificationWithTimeout(notificationDispatch, {
+        type: 'error',
+        message: 'Parcel id missing. Close and reopen the Aaltar dashboard.',
+        options: { sound: true },
+      });
+      return;
+    }
+
+    setChannelLoading(true);
+    let results;
+    try {
+      results = calculateChannellingResults({
+        altarId: parcelDashboardState.altarId,
+        playerId: selectedPlayer.id,
+      });
+      console.log('Will channel:', results);
+    } catch (previewErr: any) {
+      oops();
+      setChannelLoading(false);
+      showNotificationWithTimeout(notificationDispatch, {
+        type: 'error',
+        message: previewErr?.message || 'Channel preview failed',
+        options: { sound: true },
+      });
+      return;
+    }
 
     const id = showTransactionNotification(notificationDispatch, {
-      message: 'Channeling Alchemica',
+      message: soft ? 'Channeling Alchemica (soft-launch)' : 'Channeling Alchemica',
     });
 
     try {
       await Installations.addFlamesToAaltar(parcelDashboardState.altarId, true);
+
+      if (soft) {
+        // Seed session balance from chain when missing (Crafting may never have loaded it).
+        let seededBalance = alchemicaBalance || GlobalState.USER?.state?.alchemicaBalance;
+        const account = GlobalState.WEB3?.state?.currentAccount;
+        if (!seededBalance && account && currentNetwork && (globalProvider || ethersSigner)) {
+          try {
+            const provider = globalProvider || ethersSigner.provider;
+            const results = await getUserAlchemicaBalances(account, currentNetwork, provider);
+            if (results) {
+              seededBalance = { fud: results[0], fomo: results[1], alpha: results[2], kek: results[3] };
+              userDispatch({ type: 'UPDATE_ALCHEMICA_BALANCE', alchemicaBalance: seededBalance });
+            }
+          } catch (e) {
+            console.warn('@handleChannel soft balance fetch', e);
+          }
+        }
+        seededBalance = seededBalance || { fud: 0, fomo: 0, alpha: 0, kek: 0 };
+        const softTx = channelAlchemicaLocally({
+          altarId: parcelDashboardState.altarId,
+          realmId,
+          playerId: selectedPlayer.id,
+          alchemicaBalance: seededBalance,
+        });
+        if (softTx?.status) {
+          userDispatch({ type: 'UPDATE_ALCHEMICA_BALANCE', alchemicaBalance: softTx.nextBalance });
+          GameController.handleToastNotification({
+            message: `Channeled (soft-launch): ${results.fud.toFixed(3)} FUD, ${results.fomo.toFixed(3)} FOMO, ${results.alpha.toFixed(
+              3,
+            )} ALPHA and ${results.kek.toFixed(3)} KEK!`,
+            autoClose: true,
+            type: 'success',
+          });
+          SFXController.playFX('channeling_end');
+          await getSetChannelTime(realmId, installationId);
+          if (selectedPlayer?.id != null) await getSetGotchiChannelTime(selectedPlayer.id);
+          updateTransactionNotificationStatus(notificationDispatch, id, 'success');
+          const channeledNum = Number(selectedPlayer.id);
+          if (Number.isFinite(channeledNum)) {
+            realmDispatch({
+              type: 'UPDATE_CHANNEL_ID',
+              lastChanneledId: channeledNum,
+            });
+          }
+          if ((gameConfig as { enableParcelFoundryPoC?: boolean })?.enableParcelFoundryPoC || process.env.NEXT_PUBLIC_ENABLE_FOUNDRY_POC === 'true') {
+            FoundryStore.setFoundryEnabled(true);
+            FoundryStore.addPollution(1 + Math.min(5, Math.floor((results.fud + results.fomo) / 10)));
+          }
+        } else {
+          oops();
+          updateTransactionNotificationStatus(notificationDispatch, id, 'error', 'Soft-launch channel failed');
+        }
+        return;
+      }
+
+      const channelContract: ChannelData = {
+        realmId: onChainParcelId,
+        gotchiId: onChainGotchiId,
+      };
       const tx = await channelAlchemica(ethersSigner, currentNetwork, channelContract);
       // console.log('@handleChannel TX:', tx);
-      await Installations.addFlamesToAaltar(parcelDashboardState.altarId, false);
 
       if (tx?.status) {
-        // parcelDashboardState.altarId
-        // getInstallationIdDataById(parcelDashboardState.altarId);
-        // getInstallationTypeById(parcelDashboardState.altarId);
-
         GameController.handleToastNotification({
           message: `You channelled ${results.fud.toFixed(3)} FUD, ${results.fomo.toFixed(3)} FOMO, ${results.alpha.toFixed(
             3,
@@ -272,29 +491,88 @@ export const ParcelDashboard = (): JSX.Element => {
 
         SFXController.playFX('channeling_end');
         await getSetChannelTime(realmId, installationId);
+        await getSetGotchiChannelTime(onChainGotchiId);
         updateTransactionNotificationStatus(notificationDispatch, id, 'success');
         realmDispatch({
           type: 'UPDATE_CHANNEL_ID',
-          lastChanneledId: Number(selectedPlayer.id),
+          lastChanneledId: onChainGotchiId,
         });
+        // Hybrid Foundry PoC: channel spill raises pollution score
+        if ((gameConfig as { enableParcelFoundryPoC?: boolean })?.enableParcelFoundryPoC || process.env.NEXT_PUBLIC_ENABLE_FOUNDRY_POC === 'true') {
+          FoundryStore.setFoundryEnabled(true);
+          FoundryStore.addPollution(1 + Math.min(5, Math.floor((results.fud + results.fomo) / 10)));
+        }
       } else {
         oops();
         updateTransactionNotificationStatus(notificationDispatch, id, 'error', getErrMessage(tx));
       }
-
-      setChannelLoading(false);
     } catch (error) {
       oops();
-      // console.log('@handleChannel:ERROR', error?.data?.message || error.message || '');
-      updateTransactionNotificationStatus(notificationDispatch, id, 'error', error?.data?.message || error.message || '');
+      console.warn('@handleChannel:ERROR', error);
+      updateTransactionNotificationStatus(notificationDispatch, id, 'error', getErrMessage(error) || error?.message || 'Channel failed');
+    } finally {
+      await Installations.addFlamesToAaltar(parcelDashboardState.altarId, false);
       setChannelLoading(false);
     }
   };
 
   const handleClaim = async () => {
+    const soft = isSoftLaunchChannel(realmId);
+    const onChainGotchiId = resolveOnChainGotchiId(selectedPlayer);
+    const onChainParcelId = resolveOnChainParcelId(realmId);
+
+    if (soft) {
+      oops();
+      showNotificationWithTimeout(notificationDispatch, {
+        type: 'error',
+        message:
+          isCParcelInInventory(realmId) && onChainParcelId == null
+            ? 'This cParcel is not owned by your wallet as an L1 REALM parcel. Own the matching parcel to empty reservoirs on-chain.'
+            : selectedPlayer?.isCartridgeHero && onChainGotchiId == null
+              ? 'Bind a matching L1 Aavegotchi in this wallet (same id as this cAavegotchi) to empty reservoirs on-chain.'
+              : 'Reservoir claim is not available in soft-launch. Channel Alchemica instead.',
+        options: { sound: true },
+      });
+      return;
+    }
+
+    if (onChainGotchiId == null) {
+      oops();
+      showNotificationWithTimeout(notificationDispatch, {
+        type: 'error',
+        message: selectedPlayer?.isCartridgeHero
+          ? 'Bind a matching L1 Aavegotchi in this wallet to empty reservoirs via your cAavegotchi.'
+          : 'No Aavegotchi selected for reservoir claim.',
+        options: { sound: true },
+      });
+      return;
+    }
+
+    if (onChainParcelId == null) {
+      oops();
+      showNotificationWithTimeout(notificationDispatch, {
+        type: 'error',
+        message: isCParcelInInventory(realmId)
+          ? 'This cParcel is not owned by your wallet as an L1 REALM parcel. Own the matching parcel to empty reservoirs on-chain.'
+          : 'Parcel id missing for reservoir claim.',
+        options: { sound: true },
+      });
+      return;
+    }
+
+    if (!ethersSigner || !currentNetwork) {
+      oops();
+      showNotificationWithTimeout(notificationDispatch, {
+        type: 'error',
+        message: 'Wallet not connected. Connect on Base and try again.',
+        options: { sound: true },
+      });
+      return;
+    }
+
     const channelContract: ChannelData = {
-      realmId: realmId,
-      gotchiId: Number(selectedPlayer.id),
+      realmId: onChainParcelId,
+      gotchiId: onChainGotchiId,
     };
 
     setClaimLoading(true);
@@ -305,7 +583,7 @@ export const ParcelDashboard = (): JSX.Element => {
       const tx = await emptyReservoirs(ethersSigner, currentNetwork, channelContract);
       console.log('@handleClaim TX:', tx);
 
-      const tint = collected
+      const tint = (collected || [])
         .map((amount, index) => {
           if (amount > 0) return alchemicas[index];
           else return undefined;
@@ -314,11 +592,12 @@ export const ParcelDashboard = (): JSX.Element => {
 
       if (tx?.status) {
         GameController.handleToastNotification({
-          message: `You collected ${collected[0]} FUD, ${collected[1]} FOMO, ${collected[2]} ALPHA and ${collected[3]} KEK!`,
+          message: `You collected ${collected?.[0] ?? 0} FUD, ${collected?.[1] ?? 0} FOMO, ${collected?.[2] ?? 0} ALPHA and ${
+            collected?.[3] ?? 0
+          } KEK!`,
           autoClose: true,
           type: 'success',
         });
-        // updateLastChannelIcon
         await getAndSetAlchemicaData(realmId);
         await getSetClaimTime(realmId);
         updateTransactionNotificationStatus(notificationDispatch, id, 'success');
@@ -328,12 +607,11 @@ export const ParcelDashboard = (): JSX.Element => {
         oops();
         updateTransactionNotificationStatus(notificationDispatch, id, 'error', getErrMessage(tx));
       }
-
-      setClaimLoading(false);
     } catch (error) {
       oops();
       console.log('@handleClaim:ERROR', error?.data?.message || error.message);
       updateTransactionNotificationStatus(notificationDispatch, id, 'error', error?.data?.message || error.message);
+    } finally {
       setClaimLoading(false);
     }
   };
@@ -430,6 +708,22 @@ export const ParcelDashboard = (): JSX.Element => {
               <AlchemicaStats total={totalClaimed} rates={rates} capacities={capacities} />
             </div>
           </div>
+          {foundryEnabled && (
+            <div className="foundry-strip" style={{ marginTop: 12, padding: 8, border: '1px solid #50dce6', fontSize: 12 }}>
+              <div style={{ color: '#50dce6', fontWeight: 700 }}>FOUNDRY PoC</div>
+              <div>
+                Pollution {foundryState.pollution} · Tithe {foundryState.titheAccrued} · Netherlink{' '}
+                {foundryState.netherlink.toUpperCase()}
+              </div>
+              <div>
+                Cargo {foundryState.cargo.fud}/{foundryState.cargo.fomo}/{foundryState.cargo.alpha}/{foundryState.cargo.kek}
+                {' · '}
+                Relay {foundryState.materials?.antennaRelay ?? 0} · Steel {foundryState.materials?.steel ?? 0} · Wire{' '}
+                {foundryState.materials?.wire ?? 0}
+              </div>
+              <div style={{ opacity: 0.85 }}>{foundryState.walkLedgerHint}</div>
+            </div>
+          )}
           <div className="button-group">
             <div className="column">
               <Button size={2.8} disabled={channelLoading || !!secondsUntilChannel} secondary onClick={handleChannel} fullWidth>
@@ -439,7 +733,11 @@ export const ParcelDashboard = (): JSX.Element => {
                 <div className="comment">
                   <ChannelIcon size={24} fill={channelLoading || !!secondsUntilChannel ? 'white' : 'var(--col-purple-300)'} />
                   <span className={channelLoading || !!secondsUntilChannel ? 'disabled' : 'channel'}>
-                    {secondsUntilChannel ? `${formatTimeLeft(secondsUntilChannel)} REMAINING` : 'READY TO CHANNEL'}
+                    {secondsUntilChannel
+                      ? channelBlockedByGotchi
+                        ? `GOTCHI LOCKED ${formatTimeLeft(secondsUntilChannel)} (UTC midnight)`
+                        : `${formatTimeLeft(secondsUntilChannel)} REMAINING`
+                      : 'READY TO CHANNEL'}
                   </span>
                 </div>
               )}

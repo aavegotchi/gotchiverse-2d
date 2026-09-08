@@ -23,6 +23,26 @@ export function getErrMessage(tx): string {
       errMsg = 'Max parcel upgrades already in progress. Speed them up with GLTR or leverage Maaker installation.';
     } else if (errMsg.includes('invalid arrayify value')) {
       errMsg = 'Wrong Signature';
+    } else if (errMsg.includes("reading 'toHexString'") || errMsg.includes('toHexString')) {
+      errMsg = 'Equip signature missing. On Base, retry Confirm; otherwise the REALM signature API may be down.';
+    } else if (errMsg.includes('Equip signature unavailable')) {
+      errMsg = 'Equip signature unavailable. REALM signature API is not configured for this network.';
+    } else if (
+      errMsg.includes("Gotchi can't channel yet") ||
+      errMsg.includes('already channeled') ||
+      errMsg.includes('Gotchi channeling')
+    ) {
+      errMsg = 'This Gotchi already channeled today. Wait until UTC midnight or switch Gotchi.';
+    } else if (errMsg.includes('Parcel channeling') || errMsg.includes('channeling too soon')) {
+      errMsg = 'Parcel channel cooldown active. Wait for the Aaltar timer.';
+    } else if (errMsg.includes('Access rights') || errMsg.includes('access right')) {
+      errMsg = 'No channel access on this parcel.';
+    } else if (errMsg.includes('kinship') || errMsg.includes('Kinship')) {
+      errMsg = 'Gotchi kinship too low to channel.';
+    } else if (errMsg.includes('Incorrect last duration')) {
+      errMsg = 'Channel cooldown mismatch. Refresh the Aaltar dashboard and try again.';
+    } else if (errMsg.includes('call revert exception') || errMsg.includes('CALL_EXCEPTION')) {
+      errMsg = 'Transaction would revert. Check Base network, Gotchi ownership, and parcel access.';
     }
   }
 
@@ -109,6 +129,13 @@ export function chainIdToName(chainId: number): NetworkNames {
       return 'matic';
     case 5:
       return 'goerli';
+    case 8453:
+      return 'base';
+    case 4663:
+      return 'robinhood';
+    /** Soft-launch Bitcoin (app UI only — not EIP-1193). */
+    case 8253038:
+      return 'bitcoin';
 
     default:
       break;
@@ -246,7 +273,7 @@ export function removeUnnecessaryDecimal(price: string) {
   return price;
 }
 
-interface CollateralObject {
+export interface CollateralObject {
   name: string;
   kovanAddress: string;
   mainnetAddress: string;
@@ -524,6 +551,87 @@ export const collaterals: CollateralObject[] = [
   },
 ];
 
+/** Unique collateral types for cAavegotchi / mint-cartridge gallery (skip test + dup svgIds). */
+export function getMintableCollaterals(): CollateralObject[] {
+  const seen = new Set<number>();
+  return collaterals.filter((c) => {
+    if (!c.name || c.name === 'testGHST') return false;
+    if (seen.has(c.svgId)) return false;
+    seen.add(c.svgId);
+    return true;
+  });
+}
+
+/** RH Haunt-3 brand collaterals (amazon, apple, …) — lime body, black logos. */
+export const RH_H3_BRAND_NAMES = [
+  'amazon',
+  'apple',
+  'disney',
+  'gamestop',
+  'microsoft',
+  'nike',
+  'nvidia',
+  'spacex',
+  'tesla',
+  'usoilfund',
+] as const;
+
+export function isRhH3BrandName(name?: string | null): boolean {
+  const n = String(name || '')
+    .trim()
+    .toLowerCase();
+  return (RH_H3_BRAND_NAMES as readonly string[]).includes(n);
+}
+
+/** Soft-mint gallery entries for Robinhood H3 brands. */
+export function getRhH3Collaterals(): CollateralObject[] {
+  return RH_H3_BRAND_NAMES.map((name, i) => {
+    const display =
+      name === 'usoilfund' ? 'USOIL' : name.length <= 6 ? name.toUpperCase() : name.charAt(0).toUpperCase() + name.slice(1);
+    return {
+      name,
+      kovanAddress: '',
+      mainnetAddress: '',
+      // Placeholder — compose uses name for H3, not on-chain address.
+      maticAddress: `0x${(i + 1).toString(16).padStart(40, '0')}`,
+      primaryColor: '#ccff00',
+      secondaryColor: '#e8ff66',
+      cheekColor: '#F696C6',
+      svgId: 200 + i,
+      eyeShapeSvgId: 18,
+      modifiers: [i % 6 === 0 ? 1 : 0, i % 6 === 1 ? 1 : 0, i % 6 === 2 ? 1 : 0, i % 6 === 3 ? 1 : 0, i % 6 === 4 ? 1 : 0, i % 6 === 5 ? 1 : 0],
+      conversionRate: 1,
+      decimals: 18,
+      maticDisplay: display,
+    } as CollateralObject;
+  });
+}
+
+/**
+ * Gallery for soft-launch mint:
+ * - Bitcoin: BTC cAavegotchi only (amWBTC / wbtc)
+ * - Robinhood: Haunt 3 brand collaterals only (no L1 wallet bind)
+ * - Base: classic aToken mintable set
+ */
+export function getMintableCollateralsForNetwork(network?: string | null): CollateralObject[] {
+  if (network === 'robinhood') {
+    return getRhH3Collaterals();
+  }
+  const all = getMintableCollaterals();
+  if (network === 'bitcoin') {
+    return all.filter((c) => {
+      const n = (c.name || '').toLowerCase();
+      const d = (c.maticDisplay || '').toLowerCase();
+      return n.includes('wbtc') || d.includes('wbtc') || n === 'btc';
+    });
+  }
+  return all;
+}
+
+export function collateralDisplayName(collateral: CollateralObject): string {
+  return collateral.maticDisplay || collateral.name;
+}
+
 export const approveToken = async (token: AavegotchiTokens, contractName: DiamondName, network?: NetworkNames, signer?: Signer) => {
   if (!token) {
     console.error('No token selected!');
@@ -554,9 +662,14 @@ export function collateralByAddress(network: string, address: string): Collatera
   //   else if (network === 'matic') return add.maticAddress.toLowerCase() === address.toLowerCase();
   //   else return add.kovanAddress.toLowerCase() === address.toLowerCase();
   // });
-  const collateral = collaterals.find((add) => add.maticAddress.toLowerCase() === address.toLowerCase());
+  if (!address) {
+    return collaterals[0];
+  }
+  const collateral = collaterals.find((add) => add.maticAddress?.toLowerCase() === address.toLowerCase());
 
   if (collateral != null) return collateral;
+  // Base collaterals may not be in the legacy matic table yet — keep enter flow alive.
+  return collaterals[0];
 }
 
 export async function addPolygon(): Promise<void> {
@@ -577,4 +690,99 @@ export async function addPolygon(): Promise<void> {
       },
     ],
   });
+}
+
+/** Add / switch MetaMask to Robinhood Chain mainnet (4663 / 0x1237). */
+export async function addRobinhood(): Promise<void> {
+  const { clearBitcoinSoftTrack } = await import('helpers/softNetwork.helper');
+  clearBitcoinSoftTrack();
+  // @ts-expect-error
+  await window.ethereum?.request({
+    method: 'wallet_addEthereumChain',
+    params: [
+      {
+        chainId: '0x1237',
+        rpcUrls: [process.env.NEXT_PUBLIC_ROBINHOOD_RPC || 'https://rpc.mainnet.chain.robinhood.com'],
+        chainName: 'Robinhood Chain',
+        nativeCurrency: {
+          name: 'Ether',
+          decimals: 18,
+          symbol: 'ETH',
+        },
+        blockExplorerUrls: ['https://robinhoodchain.blockscout.com/'],
+      },
+    ],
+  });
+}
+
+export async function addBase(): Promise<void> {
+  const { clearBitcoinSoftTrack } = await import('helpers/softNetwork.helper');
+  clearBitcoinSoftTrack();
+  // @ts-expect-error
+  await window.ethereum?.request({
+    method: 'wallet_addEthereumChain',
+    params: [
+      {
+        chainId: '0x2105',
+        rpcUrls: [process.env.NEXT_PUBLIC_BASE_RPC || 'https://mainnet.base.org'],
+        chainName: 'Base',
+        nativeCurrency: {
+          name: 'Ether',
+          decimals: 18,
+          symbol: 'ETH',
+        },
+        blockExplorerUrls: ['https://basescan.org/'],
+      },
+    ],
+  });
+}
+
+/**
+ * Soft-launch Bitcoin track: pin app network to `bitcoin` and try MetaMask SegWit (bip122) connect.
+ * Does NOT call wallet_addEthereumChain — Bitcoin is not an EVM chain.
+ * Explicitly prompts MetaMask for a Bitcoin account; surfaces success / failure in the toast UI.
+ */
+export async function addBitcoin(): Promise<void> {
+  const { setSoftNetwork } = await import('helpers/softNetwork.helper');
+  const { connectMetaMaskBitcoinSegwit } = await import('helpers/bitcoinWallet.helper');
+  setSoftNetwork('bitcoin');
+
+  // Notify UI immediately so the network label flips while MetaMask may still be prompting.
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('aarcade-soft-network', { detail: { network: 'bitcoin' } }));
+  }
+
+  const result = await connectMetaMaskBitcoinSegwit();
+  if (result.error) {
+    console.warn('[bitcoin] MetaMask SegWit connect:', result.error);
+  }
+
+  if (GlobalState.NOTIFICATION?.dispatch) {
+    if (result.address) {
+      showNotificationWithTimeout(GlobalState.NOTIFICATION.dispatch, {
+        type: 'success',
+        title: 'Bitcoin connected',
+        message: `MetaMask Bitcoin address linked (${result.address.slice(0, 8)}…).`,
+        options: { sound: true },
+      });
+    } else {
+      showNotificationWithTimeout(GlobalState.NOTIFICATION.dispatch, {
+        type: 'warning',
+        title: 'Bitcoin wallet',
+        message:
+          result.error ||
+          'Approve the MetaMask Bitcoin permission prompt (or add a BTC account), then click Connect BTC Wallet again.',
+        options: { sound: true },
+      });
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('aarcade-soft-network', { detail: { network: 'bitcoin', address: result.address } }),
+    );
+    window.dispatchEvent(
+      new CustomEvent('btc-wallet-updated', { detail: { address: result.address, error: result.error } }),
+    );
+  }
 }

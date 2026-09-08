@@ -104,19 +104,71 @@ function initPlayer(player: SelectedPlayer): void {
   selectedPlayer = player;
 }
 
+function applyGotchiTexture(id: string, textureKey: string): void {
+  if (!scene?.[id]) return;
+  const spr = scene[id].getByName?.('gotchi_sprite');
+  if (!spr || !textureKey) return;
+  if (!scene.textures.exists(textureKey) || scene.textures.get(textureKey)?.key === '__MISSING') return;
+  try {
+    const frame = spr.frame?.name ?? 0;
+    spr.setTexture(textureKey, frame);
+    spr.setDisplaySize(64, 64);
+    spr.setVisible(true);
+    spr.setAlpha(1);
+  } catch (e) {
+    console.warn('@applyGotchiTexture', id, textureKey, e);
+  }
+}
+
+function isGotchiTextureOk(key: string): boolean {
+  if (!scene?.textures?.exists(key)) return false;
+  const tex = scene.textures.get(key);
+  if (!tex || tex.key === '__MISSING') return false;
+  return Number(tex.frameTotal ?? 0) >= 4;
+}
+
 function isSelectedPlayer(id: string): boolean {
-  return selectedPlayer?.isSpectator ? id === selectedPlayer.id : Number(id) === Number(selectedPlayer.id);
+  if (!selectedPlayer) return false;
+  // Soft-mint ids (`starter-wbtc-1`) are non-numeric — Number() → NaN and never matches.
+  if (selectedPlayer.isSpectator || !Number.isFinite(Number(id)) || !Number.isFinite(Number(selectedPlayer.id))) {
+    return String(id) === String(selectedPlayer.id);
+  }
+  return Number(id) === Number(selectedPlayer.id);
 }
 
 async function addPlayers(players: Player[]): Promise<void> {
+  if (!scene || !scene.textures || !Array.isArray(scene.playersToLoad)) {
+    console.warn('@addPlayers: Phaser scene not ready');
+    return;
+  }
   await Promise.all(
     players.map(async (player) => {
-      if (isNaked(player.isSpectator)) displayPlayer(player);
+      if (!scene || !scene.textures) return;
+      const nakeyId = /^0x[a-fA-F0-9]{40}$/i.test(String(player.id || ''));
+      // Colyseus payloads historically omitted isSpectator — treat wallet-address ids as Nakey.
+      if (nakeyId && GlobalState.GAME.state.gameConfig.enableNakedGotchis) {
+        player = { ...player, isSpectator: true, name: player.name || 'Nakey Gotchi' };
+      }
 
-      if (scene.textures.exists(player.id) || scene.loadedPlayerIds.includes(player.id)) {
+      if (isNaked(player.isSpectator)) {
+        displayPlayer(player);
+        return;
+      }
+
+      const textureOk = isGotchiTextureOk(player.id);
+
+      if (textureOk || scene.loadedPlayerIds?.includes(player.id)) {
         // player is already loaded, just apply properties
+        if (textureOk) applyGotchiTexture(player.id, player.id);
         displayPlayer(player);
       } else {
+        if (scene.textures.exists(player.id) && !textureOk) {
+          try {
+            scene.textures.remove(player.id);
+          } catch {
+            /* ignore */
+          }
+        }
         const playerAlreadyLoadingObj = _.find(scene.playersToLoad, ['id', player.id]);
         if (playerAlreadyLoadingObj) {
           // player is already loading from a previous request, piggy back on it
@@ -126,9 +178,9 @@ async function addPlayers(players: Player[]): Promise<void> {
           scene.playersToLoad.push(player);
           if (!isTrueSpectator(player.isSpectator)) {
             await getOrFetchAavegotchiURL(player.id, (texture) => {
-              // by the time we get here the user may have been destroyed due to the delay caused by the 2 loading events above
-              // so in this case we'll just double check that the player exists before showing it
-              // display loaded gotchi after load, don't use our original reference in case it got replaced
+              if (!scene || !scene.textures) return;
+              const key = texture?.key && texture.key !== '__MISSING' ? texture.key : player.id;
+              applyGotchiTexture(player.id, key);
               displayExistingPlayerWithId(player.id);
             });
           } else {
@@ -149,19 +201,25 @@ const displayExistingPlayerWithId = (id: string): void => {
 
 // create a player or update an existing one with new state
 const displayPlayer = (player: Player): void => {
+  if (!scene || !scene.add || !scene.textures) {
+    console.warn('@displayPlayer: Phaser scene not ready', player?.id);
+    return;
+  }
   const { x, y, name, id, health, maxHealth, isSpectator, isLent, isShadowBanned, isDead, isFocused, created, spectatorColor } = player;
-  if (isSpectator && id === selectedPlayer.id) {
+  if (isSpectator && selectedPlayer && id === selectedPlayer.id) {
     selectedPlayer.spectatorColor = spectatorColor;
     selectedPlayer.name = name;
   }
 
   let playerSprite, observerEye, observerContainer;
 
+  if (!Array.isArray(scene.loadedPlayerIds)) scene.loadedPlayerIds = [];
+  if (!Array.isArray(scene.playersToLoad)) scene.playersToLoad = [];
   _.remove(scene.loadedPlayerIds, (loadedId) => loadedId === id);
   scene.loadedPlayerIds.push(id);
   _.remove(scene.playersToLoad, (playerObj) => playerObj.id === id);
 
-  const healthbarActive = Boolean(scene.mapConfig.SHOOT_MODE);
+  const healthbarActive = Boolean(scene.mapConfig?.SHOOT_MODE);
   const alreadyAddedToScene = Boolean(scene[id]);
   if (!alreadyAddedToScene) {
     scene[id] = scene.add.container(x, y);
@@ -174,12 +232,19 @@ const displayPlayer = (player: Player): void => {
     scene[id].health = health ?? 1000;
     scene[id].maxHealth = maxHealth || 1000;
 
-    // setup sprite
+    // setup sprite — start visible. Spawn VFX overlays; never leave the body stuck hidden
+    // if reveal/anim fails (citaadel Colyseus used to keep gotchi_sprite invisible forever).
     if (!isTrueSpectator(isSpectator)) {
+      const preferredKey = isNaked(isSpectator) ? 'defaultGotchi' : id;
+      const texOk = isGotchiTextureOk(preferredKey);
+      const fallbackOk = isGotchiTextureOk('defaultGotchi');
+      // Prefer a real body texture — blank PNG sheets can pass frameTotal and still paint nothing.
+      const textureKey = texOk ? preferredKey : fallbackOk ? 'defaultGotchi' : preferredKey;
       playerSprite = scene.add
-        .sprite(0, 0, isNaked(isSpectator) ? 'defaultGotchi' : id, 0)
+        .sprite(0, 0, textureKey, 0)
         .setName('gotchi_sprite')
-        .setVisible(false);
+        .setVisible(true)
+        .setAlpha(1);
       playerSprite.displayWidth = 64;
       playerSprite.displayHeight = 64;
       playerSprite.setDataEnabled();
@@ -250,6 +315,21 @@ const displayPlayer = (player: Player): void => {
     scene[`${id}_bottom`].setDepth(20);
   } else {
     updatePlayerPosition({ id, x, y, noTween: true });
+    // Repair Nakey sprites that were first added without isSpectator (missing 0x texture).
+    if (isNaked(isSpectator)) {
+      const spr = scene[id]?.getByName?.('gotchi_sprite');
+      if (spr && scene.textures.exists('defaultGotchi') && spr.texture?.key !== 'defaultGotchi') {
+        spr.setTexture('defaultGotchi', 0);
+        spr.setDisplaySize(64, 64);
+        spr.setVisible(true);
+      }
+    }
+    // Soft-mint: swap blank/missing body for a good sheet when it arrives after first paint.
+    if (!isTrueSpectator(isSpectator)) {
+      if (isGotchiTextureOk(id)) applyGotchiTexture(id, id);
+      else if (isGotchiTextureOk('defaultGotchi')) applyGotchiTexture(id, 'defaultGotchi');
+      forceRevealPlayer(id);
+    }
   }
   if (healthbarActive && !isTrueSpectator(isSpectator)) toggleHealthBar(id, true, health);
 
@@ -288,15 +368,32 @@ const displayPlayer = (player: Player): void => {
     }
   }
 
-  setDeadState(id, isDead);
+  setDeadState(id, Boolean(isDead));
 
-  // Player was just created on server. Treat as a new spawn (player will have 50% opacity)
-  if (created && !isDead) handleRespawn(id);
-  else updateFocusTransparency({ id, state: isFocused });
+  // Only play spawn VFX on first create — Colyseus re-calls displayPlayer often; re-running
+  // handleRespawn every time left sprites half-alpha / re-hidden under failed anims.
+  const shouldSpawnFx =
+    !isDead && !alreadyAddedToScene && (created || process.env.NEXT_PUBLIC_NETCODE === 'colyseus');
+  if (shouldSpawnFx) {
+    handleRespawn(id);
+  } else if (!isDead) {
+    toggleVisible(id, true);
+  }
+  // Belt-and-suspenders: living local/remote gotchis must stay visible after display.
+  if (!isDead) {
+    forceRevealPlayer(id);
+    scene.time?.delayedCall?.(250, () => forceRevealPlayer(id));
+  }
+  updateFocusTransparency({ id, state: isFocused });
 };
 
 function handleGracePeriod(id: string) {
   if (!scene[id] || !scene[`${id}_top`]) return;
+  // Colyseus combat MVP has no damage yet — skip spawn lock so attacks work immediately.
+  if (process.env.NEXT_PUBLIC_NETCODE === 'colyseus') {
+    scene[id].isGracePeriod = false;
+    return;
+  }
   scene[id].isGracePeriod = !!GlobalState.GAME.state.gameConfig.fireDisabledDuration;
 
   if (scene[id].isGracePeriod) {
@@ -346,18 +443,54 @@ function updatePlayerHealth(id: string, health: number): void {
   scene[id].health = health;
 }
 
+/** Force containers + body sprite visible (bypass fragile reveal races). */
+function forceRevealPlayer(id: string): void {
+  if (!scene?.[id] || scene[id].isDead) return;
+  if (!scene.loadedPlayerIds.includes(id)) scene.loadedPlayerIds.push(id);
+  try {
+    scene[id].setVisible(true);
+    scene[id].getByName('gotchi_sprite')?.setVisible(true);
+    scene[id].getByName('spectator')?.setVisible(true);
+    scene[`${id}_top`]?.setVisible(true);
+    scene[`${id}_bottom`]?.setVisible(true);
+  } catch {
+    /* ignore */
+  }
+}
+
 function gotchiSpawnAnim(id) {
   if (!scene[id]) return;
+
+  // Body stays visible under the VFX — never hide it waiting for anim callbacks.
+  const reveal = () => forceRevealPlayer(id);
+  reveal();
+
+  const safety = scene.time?.delayedCall?.(500, reveal);
+
+  if (!scene.textures.exists('gotchi_spawn')) {
+    return;
+  }
+
+  // Drop any prior spawn VFX (re-entrant displayPlayer / reconnect).
+  try {
+    scene[id].getByName('spawnAnim')?.destroy?.();
+  } catch {
+    /* ignore */
+  }
 
   const spawnImage = scene.add.sprite(0, -38, 'gotchi_spawn', 0).setName('spawnAnim');
   scene[id].add(spawnImage);
   spawnImage.setVisible(true);
   AnimationsController.play(spawnImage, 'gotchi_spawn');
   spawnImage.on(
-    'animationupdate',
-    (anim, frame, gameObject, frameIndex) => {
-      if (frameIndex >= 9) {
-        toggleVisible(id, true);
+    'animationcomplete',
+    () => {
+      safety?.remove?.(false);
+      reveal();
+      try {
+        spawnImage.destroy();
+      } catch {
+        /* ignore */
       }
     },
     this,
@@ -365,13 +498,21 @@ function gotchiSpawnAnim(id) {
 }
 
 const toggleHealthBar = (id: string, state: boolean, health: number): void => {
+  if (!scene || !scene[`${id}_top`]) return;
   let healthBar = scene[`${id}_top`]?.getByName('health');
   if (state) {
+    const maxHealth = scene[id]?.maxHealth || 1000;
     if (!healthBar) {
-      healthBar = new HealthBar(-16, -45, isSelectedPlayer(id) ? 'player' : 'friends', scene[id].maxHealth).setName('health');
-      scene[`${id}_top`].add(healthBar);
+      try {
+        healthBar = new HealthBar(-16, -45, isSelectedPlayer(id) ? 'player' : 'friends', maxHealth).setName('health');
+        scene[`${id}_top`].add(healthBar);
+      } catch (e) {
+        console.warn('@toggleHealthBar: scene not ready', e);
+        return;
+      }
     }
-    updateHealth({ id, health });
+    const nextHealth = Number.isFinite(Number(health)) ? Number(health) : maxHealth;
+    updateHealth({ id, health: nextHealth, maxHealth } as Health);
   } else {
     if (healthBar) healthBar.destroy();
   }
@@ -490,7 +631,11 @@ async function onPlayerSocketInit(player: Player): Promise<void> {
     await MapController.initMap();
     Quests.toggleHint(GlobalState.GAME.state.gameConfig.enableQuestHint);
     cameraSettings = getDefaultCameraSettings();
-    scene.cameras.main.setZoom(cameraSettings.zoom).setBounds(cameraSettings.left, 0, cameraSettings.right, cameraSettings.height);
+    // Use map width/height — left/right were CAMERA_BOUNDS fields misused as setBounds width,
+    // which left empty purple letterboxing on wide viewports / after MetaMask sidebar resize.
+    scene.cameras.main
+      .setZoom(cameraSettings.zoom)
+      .setBounds(0, 0, cameraSettings.width, cameraSettings.height);
     if (!scene[player.id]) return;
     scene.cameras.main.startFollow(scene[player.id], true);
     SFXController.fadeIn('gotchi_spawn');
@@ -627,12 +772,18 @@ function removePlayers(players: RemovingPlayer[]): void {
 
 const toggleVisible = (playerId: string, isVisible: boolean): void => {
   if (!scene[playerId]) return;
-  if (!scene.loadedPlayerIds.includes(playerId)) return;
+  // Keep registry in sync — Colyseus onRemove used to destroy containers without
+  // clearing loadedPlayerIds, which made later reveals no-op.
+  if (isVisible && !scene.loadedPlayerIds.includes(playerId)) {
+    scene.loadedPlayerIds.push(playerId);
+  } else if (!isVisible && !scene.loadedPlayerIds.includes(playerId)) {
+    return;
+  }
   scene[playerId].setVisible(isVisible);
   scene[playerId].getByName('gotchi_sprite')?.setVisible(isVisible);
   scene[playerId].getByName('spectator')?.setVisible(isVisible);
-  scene[`${playerId}_top`].setVisible(isVisible);
-  scene[`${playerId}_bottom`].setVisible(isVisible);
+  scene[`${playerId}_top`]?.setVisible(isVisible);
+  scene[`${playerId}_bottom`]?.setVisible(isVisible);
   if (!isVisible) {
     // disable any sprinting states
     disableSprint(playerId);
@@ -731,6 +882,8 @@ function updatePlayerPosition(playerPosition: PositionEvent): void {
       if (scene.activeRealmId) {
         void Installations.setActiveInstallation();
       }
+      // Soft-launch Store: show E prompt when standing near a Store exterior.
+      Installations.updateNearbyStorePrompt?.();
       // update mini-map position
       if (!x || !y) return;
       updateGlobalPlayerPos({ x, y });
@@ -754,9 +907,14 @@ function updatePlayerPosition(playerPosition: PositionEvent): void {
 
 // Invisible Check, since no dead or invisible gotchi should be able to sprint or shoot we can check isDead or visibility here to see if it was invisible
 const checkInvisible = (id: string, source: 'sprint' | 'shoot'): void => {
-  if ((scene[id].isDead || !scene[id].visible) && scene[id].health) {
+  const sprite = scene?.[id];
+  if (!sprite) return;
+  const body = sprite.getByName?.('gotchi_sprite') || sprite.getByName?.('spectator');
+  const bodyHidden = body && body.visible === false;
+  if (((sprite.isDead || !sprite.visible) && sprite.health) || (bodyHidden && sprite.health && !sprite.isDead)) {
     console.warn(`Invisible gotchi found on source ${source}: ${id}, reset visibility.`);
     setDeadState(id, false);
+    forceRevealPlayer(id);
   }
 };
 
@@ -1012,14 +1170,18 @@ const handleDamage = (data: Damage): void => {
 };
 
 const updateHealth = (data: Health): void => {
-  const { id, health } = data;
+  const { id, health, maxHealth } = data;
   const player = scene[id];
   if (!player) return;
-  player.health = health || 0;
-  const healthBar = scene[`${id}_top`].getByName('health');
-  if (healthBar) healthBar.getDamage(health);
+  const nextHealth = Number(health);
+  player.health = Number.isFinite(nextHealth) ? nextHealth : 0;
+  if (Number.isFinite(Number(maxHealth)) && Number(maxHealth) > 0) {
+    player.maxHealth = Number(maxHealth);
+  }
+  const healthBar = scene[`${id}_top`]?.getByName('health');
+  if (healthBar) healthBar.getDamage(player.health, player.maxHealth);
   // update UI for selected player in one place
-  if (Players.isSelectedPlayer(id)) GlobalState.REALM.dispatch({ type: 'UPDATE_PLAYERS_HEALTH', health });
+  if (Players.isSelectedPlayer(id)) GlobalState.REALM.dispatch({ type: 'UPDATE_PLAYERS_HEALTH', health: player.health });
 };
 
 const handlePlayerDeath = (id: string): void => {

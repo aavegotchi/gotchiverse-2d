@@ -195,6 +195,14 @@ export interface GotchiverseAavegotchi extends Aavegotchi {
   secondsUntilChannel?: number;
   readyToChannel?: boolean;
   originalOwnerId?: string;
+  /** Soft-launch cartridge-bound cAavegotchi (not an L1 token). */
+  isCartridgeHero?: boolean;
+  /** Sim collateral id (dai, weth, …) when isCartridgeHero. */
+  cartridgeCollateral?: string;
+  /** L1 token id bound onto this cAavegotchi (for Base preview identity). */
+  cartridgeSourceTokenId?: string;
+  /** Haunt 1|2 from L1 bind — required for mythical eye shapes (wiki). */
+  hauntId?: number;
 }
 
 export enum Direction {
@@ -259,6 +267,8 @@ export interface Recipe {
   id: number;
   type: 'INSTALLATION' | 'TILE';
   endDate?: Date;
+  /** Soft-launch local craft (no diamond) — cTiles, Waalls, etc. */
+  softLaunch?: boolean;
 }
 
 export type Tokens = 'fud' | 'fomo' | 'alpha' | 'kek';
@@ -387,6 +397,7 @@ export interface ParcelOwnerData {
   tokenId: number;
   owner: string;
   parcelHash: string;
+  district?: number;
 }
 
 export interface Id {

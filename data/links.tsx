@@ -1,24 +1,34 @@
+const AARCADE_HOME = 'https://aarcadeghst.com';
+const AARCADE_BAAZAAR = 'https://aarcadeghst.com/baazaar';
+const AARCADE_GAX = 'https://aarcadeghst.com/gax';
+const AARCADE_YOUTUBE = 'https://www.youtube.com/@AarcadeGHST';
+
 export const gotchiverseLinks = {
   aavegotchi: {
-    aavegotchi: 'https://dapp.aavegotchi.com/baazaar/aavegotchis',
-    ghst: 'https://dapp.aavegotchi.com/get-tokens',
-    baazar: 'https://dapp.aavegotchi.com/baazaar/parcels',
-    brand: 'https://dapp.aavegotchi.com/',
-    lending: 'https://dapp.aavegotchi.com/lending/aavegotchis',
-    white_paper: 'https://docs.google.com/document/d/186zOapKeHNNJ9y8LIByQQ64rs0eJUlEF/edit#',
-    blog: 'https://blog.aavegotchi.com',
-    doc: 'https://docs.gotchiverse.io/',
+    aavegotchi: AARCADE_HOME,
+    ghst: AARCADE_GAX,
+    baazar: AARCADE_BAAZAAR,
+    marketplace: AARCADE_BAAZAAR,
+    brand: AARCADE_HOME,
+    lending: 'https://www.aavegotchi.com/lending',
+    white_paper: `${AARCADE_HOME}/whitepaper`,
+    blog: AARCADE_HOME,
+    doc: `${AARCADE_HOME}/docs`,
   },
   governance: {
-    forum: 'https://dao.aavegotchi.com/',
-    treasury: 'https://app.aavegotchi.com/treasury',
-    vote: 'https://vote.aavegotchi.com/',
+    forum: `${AARCADE_HOME}/dao/forum`,
+    treasury: `${AARCADE_HOME}/dao?election=2026-stewardship-1&tab=candidates`,
+    vote: `${AARCADE_HOME}/dao/proposals`,
   },
   social: {
-    discord: 'https://discord.gg/Aavegotchi',
-    twitter: 'https://twitter.com/Aavegotchi',
-    youtube: 'https://youtube.com/Aavegotchi',
-    telegram: 'https://t.me/Aavegotchi',
-    reddit: 'https://reddit.com/r/Aavegotchi',
+    discord: 'https://discord.com/invite/aavegotchi',
+    twitter: 'https://x.com/aavegotchi',
+    youtube: 'https://www.youtube.com/c/Aavegotchi',
+  },
+  aarcade: {
+    home: AARCADE_HOME,
+    baazaar: AARCADE_BAAZAAR,
+    gax: AARCADE_GAX,
+    youtube: AARCADE_YOUTUBE,
   },
 };

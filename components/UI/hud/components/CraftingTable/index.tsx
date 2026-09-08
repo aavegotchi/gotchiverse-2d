@@ -26,6 +26,25 @@ import { FullscreenModal } from 'components/UI/component';
 import { Button } from 'components/UI/elements';
 import { useGame } from 'contexts/GameContext';
 import type { AlchemicaBalance, NetworkNames, Recipe } from 'types';
+import { craftWaallLocally, isWaallItemId } from 'helpers/waalls.helper';
+import { craftLodgeLocally, isLodgeItemId } from 'helpers/lodge.helper';
+import { craftStoreLocally, isStoreItemId } from 'helpers/store.installation.helper';
+import {
+  craftConsoleFurniture,
+  craftStoreFurniture,
+  isStoreFurnitureItemId,
+  isTerminalItemId,
+} from 'helpers/store.layout.helper';
+import { craftLodgeFurniture, isLodgeFurnitureItemId } from 'helpers/lodge.layout.helper';
+import { isBroadcasterItemId } from 'helpers/broadcaster.installation.helper';
+import {
+  consumePendingConsoleCraftTitle,
+  isConsoleItemId,
+  peekPendingConsoleCraftTitle,
+} from 'helpers/console.installation.helper';
+import { craftCTileLocally, isCTileItemId } from 'helpers/ctile.helper';
+import { mintCraftedItemsToCartridge } from 'helpers/auth.helper';
+import GlobalState from 'contexts/GlobalState';
 
 interface Props {
   open: boolean;
@@ -47,7 +66,7 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
 
   const [, notificationDispatch] = useNotification();
   const [{ currentAccount, currentNetwork, globalProvider, ethersSigner }] = useWeb3();
-  const [{ alchemicaBalance }, userDispatch] = useUser();
+  const [{ alchemicaBalance, cartridgeId }, userDispatch] = useUser();
 
   const [selectedRecipe, setSelectedRecipe] = useState<Recipe>();
   const [pending, setPending] = useState(false);
@@ -110,6 +129,39 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
     setPending(false);
   };
 
+  const mintCraftToCartridge = async (recipe: Recipe, qty: number, account: string, network: NetworkNames) => {
+    try {
+      const result = await mintCraftedItemsToCartridge(account, {
+        itemTypeId: Number(recipe.id),
+        quantity: qty,
+        kind: recipe.type === 'TILE' ? 'tile' : 'installation',
+        name: recipe.name,
+        cartridgeId: cartridgeId || undefined,
+        network,
+      });
+      if (result.minted > 0) {
+        const refreshed = await (await import('helpers/auth.helper')).getCartridgePaarcels(
+          account,
+          String(cartridgeId || ''),
+        );
+        if (refreshed.ok) {
+          userDispatch({
+            type: 'UPDATE_USER_CARTRIDGE',
+            cartridgeId: refreshed.cartridgeId || cartridgeId,
+            hasCartridge: true,
+            parcelInventory: refreshed.parcelInventory,
+            installationInventory: refreshed.installationInventory,
+          });
+        }
+      }
+      if (result.errors.length) {
+        console.warn('CraftingTable: cartridge mint partial failure', result.errors);
+      }
+    } catch (e) {
+      console.warn('CraftingTable: cartridge mint failed', e);
+    }
+  };
+
   const handleCraft = async (
     recipe: Recipe,
     config: {
@@ -121,14 +173,120 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
   ) => {
     setPending(true);
 
+    const isConsole = isConsoleItemId(recipe.id);
+    const isSoftLocal =
+      Boolean(recipe.softLaunch) ||
+      isConsole ||
+      (recipe.type === 'INSTALLATION' &&
+        (isWaallItemId(recipe.id) ||
+          isLodgeItemId(recipe.id) ||
+          isStoreItemId(recipe.id) ||
+          isStoreFurnitureItemId(recipe.id) ||
+          isLodgeFurnitureItemId(recipe.id) ||
+          isBroadcasterItemId(recipe.id))) ||
+      (recipe.type === 'TILE' && recipe.softLaunch && isCTileItemId(recipe.id));
+
+    // Soft-launch local crafts (Waall / Lodge / Store / Terminal / Broadcaster / Console / cTiles) — no diamond.
+    if (isSoftLocal) {
+      let notificationId;
+      try {
+        const isLodge = isLodgeItemId(recipe.id);
+        const isStore = isStoreItemId(recipe.id);
+        const isFurniture = isStoreFurnitureItemId(recipe.id) && !isConsole;
+        const isLodgeFurniture =
+          !isConsole && (isLodgeFurnitureItemId(recipe.id) || isBroadcasterItemId(recipe.id));
+        const isCTile = recipe.type === 'TILE' && isCTileItemId(recipe.id);
+        notificationId = showTransactionNotification(notificationDispatch, {
+          message: isConsole
+            ? 'Crafting Console (local)'
+            : isCTile
+              ? 'Crafting cTile (local)'
+              : isLodgeFurniture
+                ? isBroadcasterItemId(recipe.id)
+                  ? 'Crafting Broadcaster (local)'
+                  : 'Crafting lodge furniture (local)'
+                : isFurniture
+                  ? isTerminalItemId(recipe.id)
+                    ? 'Crafting Terminal (local)'
+                    : 'Crafting store furniture (local)'
+                  : isStore
+                    ? 'Crafting Store (local)'
+                    : isLodge
+                      ? 'Crafting Lodge (local)'
+                      : 'Crafting Waall (local)',
+        });
+        const result = isConsole
+          ? (() => {
+              const title = peekPendingConsoleCraftTitle();
+              if (!title) {
+                return {
+                  ok: false,
+                  message: 'Pick an Aarcade title in CONSOLE recipes first',
+                  nextBalance: undefined as AlchemicaBalance | undefined,
+                };
+              }
+              const furniture = craftConsoleFurniture(Number(recipe.id), title, quanity);
+              if (furniture.ok) consumePendingConsoleCraftTitle();
+              return {
+                ok: furniture.ok,
+                message: furniture.message,
+                nextBalance: undefined as AlchemicaBalance | undefined,
+              };
+            })()
+          : isCTile
+            ? craftCTileLocally(recipe, quanity, alchemicaBalance)
+            : isLodgeFurniture
+              ? (() => {
+                  const furniture = craftLodgeFurniture(Number(recipe.id), quanity);
+                  return { ok: furniture.ok, message: furniture.message, nextBalance: undefined as AlchemicaBalance | undefined };
+                })()
+              : isFurniture
+                ? (() => {
+                    const furniture = craftStoreFurniture(Number(recipe.id), quanity);
+                    return { ok: furniture.ok, message: furniture.message, nextBalance: undefined as AlchemicaBalance | undefined };
+                  })()
+                : isStore
+                  ? craftStoreLocally(recipe, quanity, alchemicaBalance)
+                  : isLodge
+                    ? craftLodgeLocally(recipe, quanity, alchemicaBalance)
+                    : craftWaallLocally(recipe, quanity, alchemicaBalance);
+        if (!result.ok) {
+          updateTransactionNotificationStatus(notificationDispatch, notificationId, 'error', result.message);
+          craftError();
+          setPending(false);
+          return;
+        }
+        if (result.nextBalance) {
+          userDispatch({ type: 'UPDATE_ALCHEMICA_BALANCE', alchemicaBalance: result.nextBalance });
+        }
+        if (GlobalState.USER?.state?.inventory) {
+          userDispatch({ type: 'UPDATE_INVENTORY', inventory: [...GlobalState.USER.state.inventory] });
+        }
+        if (!isFurniture && !isLodgeFurniture && !isConsole) {
+          void mintCraftToCartridge(recipe, quanity, config.account, config.network);
+        }
+        craft();
+        updateTransactionNotificationStatus(notificationDispatch, notificationId, 'success');
+        setCrafting(true);
+        setPending(false);
+        setTimeout(() => {
+          craftSuccess();
+          handleCompletedCraft(notificationDispatch, _.fill(Array(quanity), recipe.id), recipe.name);
+          setCrafting(false);
+        }, 1200);
+      } catch (e) {
+        notificationId && updateTransactionNotificationStatus(notificationDispatch, notificationId, 'error', getErrMessage(e));
+        craftError();
+        setPending(false);
+      }
+      return;
+    }
+
     const contractType = getContractFromRecipeType(recipe.type);
     const contract = await getContract(config.network, config.signer, contractType, true);
 
-    // console.log('craftingContract', contract, 'recipe', recipe, ' contractCall', contractCall);
-
     let notificationId, tx;
     const craftItems = _.fill(Array(quanity), recipe.id);
-    // console.log('craftItems', quanity, craftItems);
 
     try {
       notificationId = showTransactionNotification(notificationDispatch, { message: 'Initiated crafting' });
@@ -140,14 +298,6 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
               { ...(await gasPriceDict(ethersSigner)) },
             )
           : await contract.craftTiles(craftItems, { ...(await gasPriceDict(ethersSigner)) });
-      // const tx =
-      //   recipe.type === 'INSTALLATION'
-      //     ? await contract.craftInstallations(
-      //         craftItems,
-      //         craftItems.map(() => 0),
-      //         { ...(await gasPriceDict(ethersSigner)) },
-      //       )
-      //     : await contract.craftTiles(craftItems, { ...(await gasPriceDict(ethersSigner)) });
       craft();
       const transaction = await tx.wait();
       if (transaction.status === 1) {
@@ -156,6 +306,7 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
         setPending(false);
 
         await fetchAndSetAlchemicaBalances(config.account, config.network, config.provider);
+        void mintCraftToCartridge(recipe, quanity, config.account, config.network);
 
         setTimeout(() => {
           craftSuccess();
@@ -194,7 +345,20 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
   }, [open, currentAccount, currentNetwork, globalProvider, ethersSigner]);
 
   useEffect(() => {
-    if (currentAccount && currentNetwork && globalProvider && selectedRecipe) {
+    if (
+      currentAccount &&
+      currentNetwork &&
+      globalProvider &&
+      selectedRecipe &&
+      !selectedRecipe.softLaunch &&
+      !isWaallItemId(selectedRecipe.id) &&
+      !isLodgeItemId(selectedRecipe.id) &&
+      !isStoreItemId(selectedRecipe.id) &&
+      !isStoreFurnitureItemId(selectedRecipe.id) &&
+      !isLodgeFurnitureItemId(selectedRecipe.id) &&
+      !isBroadcasterItemId(selectedRecipe.id) &&
+      !isConsoleItemId(selectedRecipe.id)
+    ) {
       void fetchAndSetAllowance(currentAccount, currentNetwork, globalProvider, selectedRecipe);
     }
   }, [selectedRecipe, currentAccount, currentNetwork, globalProvider]);
@@ -214,7 +378,18 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
     postFocusStatus(!open, uiDispatch); // If open, the focus on game is false, and vice versa
   }, [open]);
 
-  if (selectedRecipe !== undefined && isApproved(alchemicaApproved[getContractFromRecipeType(selectedRecipe.type)]) === 'false') {
+  if (
+    selectedRecipe !== undefined &&
+    !selectedRecipe.softLaunch &&
+    !isWaallItemId(selectedRecipe.id) &&
+    !isLodgeItemId(selectedRecipe.id) &&
+    !isStoreItemId(selectedRecipe.id) &&
+    !isStoreFurnitureItemId(selectedRecipe.id) &&
+    !isLodgeFurnitureItemId(selectedRecipe.id) &&
+    !isBroadcasterItemId(selectedRecipe.id) &&
+    !isConsoleItemId(selectedRecipe.id) &&
+    isApproved(alchemicaApproved[getContractFromRecipeType(selectedRecipe.type)]) === 'false'
+  ) {
     return (
       <ApprovalNeeded
         approved={alchemicaApproved[getContractFromRecipeType(selectedRecipe.type)]}
@@ -291,7 +466,7 @@ export const CraftingTable = ({ open, onClose }: Props): JSX.Element => {
               <CraftingGlitter show={crafting} />
             </div>
             <span className="anvil-img">
-              <Image alt="" src={AnvilImage} height={200} width={468} />
+              <Image alt="" src={AnvilImage} height={120} width={214} />
             </span>
             {selectedRecipe && (
               <div className="ready-container">

@@ -15,6 +15,7 @@ import { InventoryFilter } from '../InventoryFilter';
 import { scene } from 'components/controllers/SceneController';
 import { Pointer } from 'assets';
 import { InventoryCard } from 'components/UI/component';
+import { isLocalOffchainItemId } from 'helpers/lodge.helper';
 
 interface Props {
   isParcel?: boolean;
@@ -41,7 +42,13 @@ export const Inventory = ({ isParcel = true }: Props): JSX.Element => {
       setActiveBrush(undefined, userDispatch);
       return;
     }
-    const installationType = getTypeByItemId(installation.id, installation.type === 'INSTALLATION' ? 0 : 1);
+    const itemId = Number(installation.itemId ?? installation.id);
+    const installationType = getTypeByItemId(itemId, installation.type === 'INSTALLATION' ? 0 : 1);
+    if (!installationType?.itemId && installationType?.itemId !== 0) {
+      console.warn('@Inventory: missing type for brush', itemId, installation);
+      oops();
+      return;
+    }
     Installations.toggleBrush(installationType);
     setActiveBrush(key, userDispatch);
   }
@@ -68,7 +75,7 @@ export const Inventory = ({ isParcel = true }: Props): JSX.Element => {
       return getTypeById(id)?.installationType === 0;
     });
 
-    if (!equippedAaltar.length && installation.itemType !== 0) {
+    if (!equippedAaltar.length && installation.itemType !== 0 && !isLocalOffchainItemId(installation.id)) {
       return {
         state: true,
       };

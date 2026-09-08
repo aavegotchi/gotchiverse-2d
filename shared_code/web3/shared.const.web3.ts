@@ -79,6 +79,30 @@ const kovanVars = {
   gbmDiamond: '0xa44c8e0eCAEFe668947154eE2b803Bd4e6310EFe',
   realmDiamond: '0x1D0360BaC7299C86Ec8E99d0c1C9A95FEfaF2a11',
 };
+
+// Base mainnet (Aavegotchi migration / Envio indexers)
+const baseVars = {
+  jsonRPC: process.env.NEXT_PUBLIC_BASE_RPC || 'https://mainnet.base.org',
+
+  // Bridged GHST on Base (typo'd address has no code → balanceOf CALL_EXCEPTION)
+  ghstAddress: '0xcd2f22236dd9dfe2356d7c543161d4d260fd9bcb',
+  // Base uses native ETH for gas; no MATIC ERC-20. Leave unset so balance fetch uses getBalance.
+  maticAddress: undefined,
+
+  realmDiamond: '0x4B0040c3646D3c44B8a28Ad7055cfCF536c05372',
+  installationDiamond: '0xebba5b725A2889f7f089a6cAE0246A32cad4E26b',
+  tileDiamond: '0x617fdB8093b309e4699107F48812b407A7c37938',
+  aavegotchiDiamond: '0xA99c4B08201F2913Db8D28e71d020c4298F29dBF',
+
+  fudAddress: '0x2028b4043e6722Ea164946c82fe806c4a43a0fF4',
+  fomoAddress: '0xA32137bfb57d2b6A9Fd2956Ba4B54741a6D54b58',
+  alphaAddress: '0x15e7CaC885e3730ce6389447BC0f7AC032f31947',
+  kekAddress: '0xE52b9170fF4ece4C35E796Ffd74B57Dec68Ca0e5',
+  gltrAddress: '0x4D140CE792bEdc430498c2d219AfBC33e2992c9D',
+
+  gotchiLending: '0xA99c4B08201F2913Db8D28e71d020c4298F29dBF',
+};
+
 export interface WEB_3_VARS {
   jsonRPC?: string;
 
@@ -105,8 +129,12 @@ export interface WEB_3_VARS {
   gotchiLending?: string;
 }
 export function varsForNetwork(currentNetwork): WEB_3_VARS {
+  if (!currentNetwork && process.env.REALM_NETWORK === 'base') return baseVars;
   if (!currentNetwork && process.env.APP_ENV === 'production') return maticVars;
   if (!currentNetwork && process.env.APP_ENV !== 'production') return mumbaiVars;
+  else if (currentNetwork === 'base') return baseVars;
+  else if (currentNetwork === 'robinhood') return baseVars; // RH aarena uses soft ids; diamond addrs unused
+  else if (currentNetwork === 'bitcoin') return baseVars; // BTC soft track — no Realm diamond
   else if (currentNetwork === 'matic') return maticVars;
   else if (currentNetwork === 'mumbai') return mumbaiVars;
   else if (currentNetwork === 'kovan') return kovanVars;
@@ -114,13 +142,57 @@ export function varsForNetwork(currentNetwork): WEB_3_VARS {
   else return maticVars;
 }
 
-// Subgraph
-export const coreURI = 'https://subgraph.satsuma-prod.com/tWYl5n5y04oz/aavegotchi/aavegotchi-core-matic/api';
+const DEFAULT_CORE_URI = 'https://subgraph.satsuma-prod.com/tWYl5n5y04oz/aavegotchi/aavegotchi-core-matic/api';
+const DEFAULT_GOTCHIVERSE_URI = 'https://subgraph.satsuma-prod.com/tWYl5n5y04oz/aavegotchi/gotchiverse-matic/api';
+const DEFAULT_SVG_URI = 'https://subgraph.satsuma-prod.com/tWYl5n5y04oz/aavegotchi/aavegotchi-svg-matic/api';
 
-export const aavegotchiRealm = 'https://api.thegraph.com/subgraphs/name/aavegotchi/aavegotchi-realm-matic';
+/** Aarcade Envio/Flux GraphQL proxy (The Graph–compat; replaces Goldsky Base). */
+const AARCADE_SUBGRAPH_HOME = (
+  process.env.NEXT_PUBLIC_AARCADE_HOME ||
+  process.env.AARCADE_HOME ||
+  'https://aarcadeghst.com'
+).replace(/\/$/, '');
 
-export const gbmSubgraphUser = 'https://api.thegraph.com/subgraphs/name/aavegotchi/aavegotchi-gbm-v2';
+const DEFAULT_BASE_CORE = `${AARCADE_SUBGRAPH_HOME}/api/subgraph/aavegotchi-core-base`;
+const DEFAULT_BASE_GOTCHIVERSE = `${AARCADE_SUBGRAPH_HOME}/api/subgraph/gotchiverse-base`;
+const DEFAULT_BASE_SVG = `${AARCADE_SUBGRAPH_HOME}/api/subgraph/aavegotchi-svg-base`;
 
-export const aavegotchiSvgSubgraph = 'https://subgraph.satsuma-prod.com/tWYl5n5y04oz/aavegotchi/aavegotchi-svg-matic/api';
+function defaultCoreUri(): string {
+  if (process.env.REALM_NETWORK === 'base' || process.env.NETWORK === 'base') return DEFAULT_BASE_CORE;
+  return DEFAULT_CORE_URI;
+}
 
-export const gotchiverseSubgraph = 'https://subgraph.satsuma-prod.com/tWYl5n5y04oz/aavegotchi/gotchiverse-matic/api';
+function defaultGotchiverseUri(): string {
+  if (process.env.REALM_NETWORK === 'base' || process.env.NETWORK === 'base') return DEFAULT_BASE_GOTCHIVERSE;
+  return DEFAULT_GOTCHIVERSE_URI;
+}
+
+function defaultSvgUri(): string {
+  if (process.env.REALM_NETWORK === 'base' || process.env.NETWORK === 'base') return DEFAULT_BASE_SVG;
+  return DEFAULT_SVG_URI;
+}
+
+// Subgraph (env-overridable — Base defaults to Aarcade /api/subgraph/*)
+export const coreURI = process.env.NEXT_PUBLIC_CORE_SUBGRAPH_URL || defaultCoreUri();
+
+export const aavegotchiRealm =
+  process.env.NEXT_PUBLIC_REALM_SUBGRAPH_URL || 'https://api.thegraph.com/subgraphs/name/aavegotchi/aavegotchi-realm-matic';
+
+export const gbmSubgraphUser =
+  process.env.NEXT_PUBLIC_GBM_SUBGRAPH_URL || 'https://api.thegraph.com/subgraphs/name/aavegotchi/aavegotchi-gbm-v2';
+
+export const aavegotchiSvgSubgraph = process.env.NEXT_PUBLIC_SVG_SUBGRAPH_URL || defaultSvgUri();
+
+export const gotchiverseSubgraph = process.env.NEXT_PUBLIC_GOTCHIVERSE_SUBGRAPH_URL || defaultGotchiverseUri();
+
+/** Build an Aarcade subgraph URL for a named Base indexer. */
+export function aarcadeSubgraphUrl(
+  name:
+    | 'aavegotchi-core-base'
+    | 'gotchiverse-base'
+    | 'aavegotchi-svg-base'
+    | 'aavegotchi-gbm-baazaar-base'
+    | string,
+): string {
+  return `${AARCADE_SUBGRAPH_HOME}/api/subgraph/${name}`;
+}

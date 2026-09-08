@@ -20,6 +20,18 @@ export interface SelectedPlayer {
   leftHand?: HandWearable | undefined;
   isSpectator?: boolean;
   spectatorColor?: number;
+  /** Soft-launch cartridge-bound cAavegotchi (not an L1 token id). */
+  isCartridgeHero?: boolean;
+  /** Sim collateral id (dai, uni, …) for in-game sprite. */
+  cartridgeCollateral?: string;
+  /** L1 token id for Base previewAavegotchi identity. */
+  cartridgeSourceTokenId?: string;
+  /** Haunt 1|2 — required for mythical eye shapes (wiki eye-shape). */
+  hauntId?: number;
+  /** Equipped cWearable itemTypeIds (16 slots) for cartridge hero sprites. */
+  equippedWearables?: number[];
+  /** Modified numeric traits [NRG,AGG,SPK,BRN,EYS,EYC] (chain order). */
+  withSetsNumericTraits?: [number, number, number, number, number, number];
 }
 
 export interface Player {
@@ -125,6 +137,7 @@ export interface CollisionEvent {
 export interface Health {
   id: string;
   health: number;
+  maxHealth?: number;
 }
 
 export interface Damage extends Health {

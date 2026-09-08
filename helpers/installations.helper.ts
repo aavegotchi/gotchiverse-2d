@@ -19,7 +19,7 @@ import {
   Vector2,
 } from 'types';
 
-import installationTypes from 'shared_code/data/installations.json';
+import installationTypes from 'shared_code/data/installationsCatalog';
 import tileTypes from 'shared_code/data/tiles.json';
 import installationsData from 'data/installationsData.json';
 import { PARCELS_BY_TOKEN_ID } from 'shared_code/models/model.realm';
@@ -52,19 +52,26 @@ export const getAllDataById = async (id: string): Promise<InstallationMetadata> 
 export const getTypeById = (id: string): InstallationTypeLocal => {
   if (!id) return;
   const installation = getInstallationIdDataById(id) as unknown as InstallationIdData;
-  return installation.type === 'INSTALLATION' ? installationTypes[installation.itemId] : tileTypes[installation.itemId];
+  const itemId = installation.itemId;
+  return installation.type === 'INSTALLATION'
+    ? installationTypes[itemId] || installationTypes[String(itemId)]
+    : tileTypes[itemId] || tileTypes[String(itemId)];
 };
 
 // Returns installationType using installation/tile index in craftBook. Uses a local replica of the types from the contract (needs to be updated from shared, each time we update the contract types)
 // second arg is 0 for installations 1 for tiles.
 export const getTypeByItemId = (itemId: number, type = 0): InstallationTypeLocal => {
-  if (!itemId) return;
-  return type === 0 ? installationTypes[itemId] : tileTypes[itemId];
+  if (itemId === undefined || itemId === null || Number.isNaN(Number(itemId))) return;
+  if (type !== 0) return tileTypes[itemId] || tileTypes[String(itemId)];
+  return installationTypes[itemId] || installationTypes[String(itemId)];
 };
 
 // Returns data based on craftingTable index including jsonData from spritesheets. Mostly used before createing the installationId.
 export const getSpriteMetadataByItemId = async (itemId: number | string): Promise<SpriteMetadata> => {
-  const typeData = { ...installationTypes[itemId] };
+  const typeData = { ...(installationTypes[itemId] || installationTypes[String(itemId)] || {}) } as InstallationTypeLocal;
+  if (!typeData?.itemId && typeData?.itemId !== 0) {
+    console.warn('@getSpriteMetadataByItemId: missing type for', itemId);
+  }
   if (typeData.installationType === 7) return await getDecorationDataByItemId(itemId);
 
   if (Number(itemId) < 10) {
@@ -77,8 +84,9 @@ export const getSpriteMetadataByItemId = async (itemId: number | string): Promis
   const numOfFramesEachAnim = animationsCount ? jsonData.tiles[0].animation?.length : 1;
   const offsets = installationsData[typeData.installationType];
 
+  const level = Math.max(1, Number(typeData.level) || 1);
   const data = {
-    frame: animationsCount ? jsonData?.tiles?.[Number(typeData.level) - 1]?.id + 1 || 0 : typeData.level - 1,
+    frame: animationsCount ? jsonData?.tiles?.[level - 1]?.id + 1 || 0 : level - 1,
     key,
     pngName: key,
     isDecoration: false,
@@ -106,6 +114,30 @@ export const getGlobalInstallationPosition = (id: string, getCentre?: boolean): 
 };
 
 export const getInstallationKeyByTypeData = (typeData: InstallationTypeLocal): string => {
+  // Waalls / Lodges share one spritesheet each; frames map by level.
+  if (Number(typeData.installationType) === 3) return 'waall';
+  if (Number(typeData.installationType) === 4) return 'lodge';
+  // Soft-launch Store / Cashier / Shelf family / Terminal / Console — own spritesheets (local catalog, not diamond art).
+  // Store 180–188, Cashier 189–197, Display 198, Console 199–207, Terminal 208, Feature 213, Rack H/V 214–215.
+  if (Number(typeData.installationType) === 9) return 'store';
+  // Soft-launch Bazaar exterior — land_wip placeholder until bazaar tileset lands.
+  if (Number(typeData.installationType) === 11) return 'land_wip';
+  // Soft-launch DAO Satellite Office — land_wip placeholder until office art lands.
+  if (Number(typeData.installationType) === 12) return 'land_wip';
+  // Soft-launch Potion Shop — land_wip placeholder until potion shop art lands.
+  if (Number(typeData.installationType) === 13) return 'land_wip';
+  {
+    const itemId = Number(typeData.itemId);
+    if (itemId >= 189 && itemId <= 197) return 'cashier';
+    if (itemId === 198) return 'display_table';
+    if (itemId === 213) return 'feature_table';
+    if (itemId === 214) return 'rack_h';
+    if (itemId === 215) return 'rack_v';
+    if (itemId >= 199 && itemId <= 207) return 'console';
+    if (itemId === 208) return 'terminal';
+    if (itemId === 209) return 'broadcaster';
+    if (itemId === 210 || itemId === 211 || itemId === 212) return 'land_wip';
+  }
   return ALCHEMICA_BASED_INSTALLATION_TYPES.includes(typeData.installationType)
     ? `${typeData.installationType}_${typeData.alchemicaType}`
     : typeData.itemId.toString();
@@ -312,7 +344,14 @@ export const isNFTDisplay = (itemId: number | string) => {
 
 export const isUpgradable = (id: string): boolean => {
   const { installationType, type } = getTypeById(id);
-  return type === 'INSTALLATION' && installationType !== 5 && installationType !== 8 && installationType !== 7;
+  return (
+    type === 'INSTALLATION' &&
+    installationType !== 5 &&
+    installationType !== 8 &&
+    installationType !== 7 &&
+    // Soft-launch Shelf/Cashier furniture (type 10) is not parcel-upgradable.
+    installationType !== 10
+  );
 };
 
 export const isUpgrading = (id: string): boolean => {
@@ -361,10 +400,31 @@ export const getActiveParcelByTokenId = (id: number | boolean): Parcel => {
 
 // returns aaltar id from activeParcel
 export const getActiveParcelAaltarId = (activeParcel) => {
-  if (activeParcel) {
-    return _.find(activeParcel.installations, (id) => {
-      return isAaltar(id);
-    });
+  if (activeParcel?.installations?.length) {
+    const fromParcel = _.find(activeParcel.installations, (id) => isAaltar(id));
+    if (fromParcel) return fromParcel;
+  }
+  // Colyseus play mode often has no activeParcel.installations — fall back to spawned sprites.
+  const parcelId = activeParcel?.parcelId || activeParcel?.id;
+  if (parcelId) {
+    return getLocalInstallationsByParcelId(String(parcelId)).find((id) => isAaltar(id));
+  }
+};
+
+/** Resolve the aaltar installation id for any install on the same parcel (play-mode safe). */
+export const getAaltarIdForInstallation = (installationId?: string): string | undefined => {
+  if (!installationId) return undefined;
+  try {
+    const data = getInstallationIdDataById(installationId) as unknown as InstallationIdData;
+    if (!data?.parcelId) return undefined;
+    const fromLocal = getLocalInstallationsByParcelId(data.parcelId).find((id) => isAaltar(id));
+    if (fromLocal) return fromLocal;
+    // Last resort: scan owned parcel metadata if build mode populated installations[].
+    const owned = GlobalState.REALM?.state?.ownedParcels || [];
+    const parcel = owned.find((p) => p.parcelId === data.parcelId || p.id === data.parcelId);
+    return getActiveParcelAaltarId(parcel);
+  } catch {
+    return undefined;
   }
 };
 
@@ -386,7 +446,18 @@ export const getConvertedBatchEquipData = () => {
 };
 
 export const getSelectedGotchiId = (): number => {
-  return Players.selectedPlayer.isSpectator ? 0 : Number(Players.selectedPlayer.id);
+  const player = Players.selectedPlayer;
+  if (!player || player.isSpectator) return 0;
+
+  // Soft-launch cAavegotchis use non-numeric ids (`starter-uni-1`). Prefer bound L1 token.
+  if (player.isCartridgeHero) {
+    const source = Number(player.cartridgeSourceTokenId);
+    if (Number.isFinite(source) && source >= 0) return source;
+    return Number.NaN;
+  }
+
+  const id = Number(player.id);
+  return Number.isFinite(id) ? id : Number.NaN;
 };
 
 // export const getFixGridStartPositions = () => {

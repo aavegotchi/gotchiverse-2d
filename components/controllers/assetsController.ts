@@ -181,11 +181,27 @@ const installationList: TextureConfig[] = [
   { id: '143', preload: true },
   { id: '144', preload: true },
   { id: '145', preload: true },
+  // Soft-launch sheets live in this app's /public — not on verse-static CDN.
+  { id: 'store', preload: true, local: true },
+  { id: 'cashier', preload: true, local: true },
+  { id: 'shelf', preload: true, local: true },
+  { id: 'display_table', preload: true, local: true },
+  { id: 'feature_table', preload: true, local: true },
+  { id: 'rack_h', preload: true, local: true },
+  { id: 'rack_v', preload: true, local: true },
+  { id: 'holder_sm', preload: true, local: true },
+  { id: 'holder_md', preload: true, local: true },
+  { id: 'holder_lg', preload: true, local: true },
+  { id: 'terminal', preload: true, local: true },
+  { id: 'console', preload: true, local: true },
+  { id: 'broadcaster', preload: true, local: true },
   { id: '157', preload: true },
   { id: '158', preload: true },
   { id: '159', preload: true },
   { id: '160', preload: true },
   { id: '161', preload: true },
+  { id: 'waall', preload: true },
+  { id: 'lodge', preload: true },
   { id: 'maaker_door', preload: true },
   { id: 'maaker_bot', preload: true },
   { id: 'equip', preload: true, animationConfig: { isLoop: true } },
@@ -222,7 +238,7 @@ const spriteList: TextureConfig[] = [
   // { id: 'shoot_skull', preload: true, animationConfig: { isLoop: true, hide: false } },
   // { id: 'shoot_bone', preload: true, animationConfig: { isLoop: true, hide: false } },
   { id: 'death', map: 'aarena', preload: true, animationConfig: { hide: true, isLoop: false } },
-  { id: 'gotchi_spawn', map: 'aarena', preload: true, animationConfig: { isLoop: false, hide: true } },
+  { id: 'gotchi_spawn', preload: true, animationConfig: { isLoop: false, hide: true } },
   { id: 'spillover', preload: true, map: 'aarena', animationConfig: { isLoop: false, hide: true } },
   { id: 'sprint', map: 'aarena', preload: true, animationConfig: { isLoop: true, hide: false } },
 
@@ -708,11 +724,24 @@ const getJsonAssets = async (key: string): Promise<AnimationConfig> => {
   const textureConfig = allTexturesConfig[key];
   if (!jsonAssets[key]) {
     try {
+      if (!textureConfig?.folder || !textureConfig?.id) {
+        console.warn('@getJsonAssets missing textureConfig:', key);
+        return jsonAssets[key];
+      }
       const { default: jsonData } = await import(`public/animations/${textureConfig.folder}/${textureConfig.id}.json`);
       jsonAssets[key] = jsonData;
-      // console.log('@getJsonAssets: LOAD.. ', key);
     } catch (error) {
-      console.warn('@getJsonAssets LOAD ERROR:', key, error);
+      // Turbopack/webpack dynamic import can miss newly added sheets — fetch public URL.
+      try {
+        const res = await fetch(`/animations/${textureConfig.folder}/${textureConfig.id}.json`);
+        if (res.ok) {
+          jsonAssets[key] = await res.json();
+        } else {
+          console.warn('@getJsonAssets LOAD ERROR:', key, error);
+        }
+      } catch (fetchErr) {
+        console.warn('@getJsonAssets LOAD ERROR:', key, error, fetchErr);
+      }
     }
   }
   return jsonAssets[key];
@@ -730,6 +759,7 @@ interface assetLoaderInterface {
   getJsonAssets: (key) => any;
   checkTexture: (key: string, url: string, type: string) => Promise<boolean>;
   checkLocalTexture: (key: string) => Promise<boolean>;
+  ensureSpritesheet: (key: string, folder: string, frameWidth: number, frameHeight: number) => Promise<boolean>;
   loadPlugins: () => Promise<void>;
 }
 
@@ -785,7 +815,7 @@ const globalLoadTexture = async (list: TextureConfig[]): Promise<void> => {
   const preloads = USE_DYNAMIC_LOAD ? _.filter(list, ({ preload }) => preload) : list;
   // console.log('preloads', preloads);
   for (let i = 0; i < preloads.length; i++) {
-    const texture = list[i];
+    const texture = preloads[i];
     await loadTexture(texture);
   }
 };
@@ -797,13 +827,41 @@ const loadTexture = async (texture: TextureConfig): Promise<void> => {
     if (texture.type === 'spritesheet') {
       // it's animation requires json load
       const jsonData = await getJsonAssets(texture.id);
-      config = {
-        frameWidth: jsonData.tilewidth,
-        frameHeight: jsonData.tileheight,
-      };
+      if (!jsonData?.tilewidth || !jsonData?.tileheight) {
+        // Soft-launch local sheets: still load PNG with known frame size if JSON import missed.
+        if (texture.local && (texture.id === 'store' || texture.id === 'cashier')) {
+          config = { frameWidth: 256, frameHeight: 256 };
+        } else if (texture.local && (texture.id === 'shelf' || texture.id === 'display_table' || texture.id === 'feature_table')) {
+          config = { frameWidth: 128, frameHeight: 128 };
+        } else if (
+          texture.local &&
+          (texture.id === 'terminal' || texture.id === 'console' || texture.id === 'broadcaster')
+        ) {
+          config = { frameWidth: 256, frameHeight: 256 };
+        } else if (texture.local && texture.id === 'rack_h') {
+          config = { frameWidth: 192, frameHeight: 64 };
+        } else if (texture.local && texture.id === 'rack_v') {
+          config = { frameWidth: 64, frameHeight: 192 };
+        } else if (texture.local && texture.id === 'holder_sm') {
+          config = { frameWidth: 32, frameHeight: 32 };
+        } else if (texture.local && texture.id === 'holder_md') {
+          config = { frameWidth: 48, frameHeight: 48 };
+        } else if (texture.local && texture.id === 'holder_lg') {
+          config = { frameWidth: 64, frameHeight: 64 };
+        } else {
+          console.error(`@globalLoadTexture: ${texture.id}, missing spritesheet json`);
+          return;
+        }
+      } else {
+        config = {
+          frameWidth: jsonData.tilewidth,
+          frameHeight: jsonData.tileheight,
+        };
+      }
       filePath = `animations/${texture.folder}`;
     }
-    scene.load[texture.type](texture.id, `${staticAssetPrefix}${filePath}/${texture.id}.png`, config);
+    const prefix = texture.local ? '/' : staticAssetPrefix;
+    scene.load[texture.type](texture.id, `${prefix}${filePath}/${texture.id}.png`, config);
     // console.log('textureLoaded:', texture);
   } catch (error) {
     console.error(`@globalLoadTexture: ${texture.id}, could not be loaded `, error);
@@ -869,19 +927,85 @@ const checkTexture = async (key: string, url: string, type = 'image'): Promise<b
 
 const checkLocalTexture = async (key: string): Promise<boolean> => {
   // console.log('@checkLocalTexture:', key);
-  return await new Promise((resolve, reject) => {
+  return await new Promise((resolve) => {
     const texture = allTexturesConfig[key];
-    if (!texture) return false;
-    if (scene.textures.exists(key) && scene.textures?.get(key).key !== '__MISSING') resolve(true);
+    if (!texture) {
+      resolve(false);
+      return;
+    }
+    if (scene.textures.exists(key) && scene.textures?.get(key).key !== '__MISSING') {
+      resolve(true);
+      return;
+    }
 
     // Texture not found, load texture
     void loadTexture(texture);
     scene.load.start();
-    scene.load.on(`filecomplete-${texture.type}-${key}`, (key, type) => {
-      // console.log('@checkTexture:', key, type, data);
-      resolve(true);
-    });
+    const event = `filecomplete-${texture.type}-${key}`;
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      scene.load.off(event, onComplete);
+      resolve(ok);
+    };
+    const onComplete = () => finish(true);
+    scene.load.on(event, onComplete);
+    // Avoid hanging forever if the asset 404s.
+    setTimeout(() => finish(scene.textures.exists(key) && scene.textures.get(key)?.key !== '__MISSING'), 8000);
   });
+};
+
+/**
+ * Force-load a spritesheet from /public when dynamic JSON import failed at preload.
+ * Used for soft-launch sheets (store/cashier/shelf) that must not fall back to a pink rect.
+ */
+const ensureSpritesheet = async (
+  key: string,
+  folder: string,
+  frameWidth: number,
+  frameHeight: number,
+): Promise<boolean> => {
+  try {
+    const tex = scene.textures.exists(key) ? scene.textures.get(key) : null;
+    if (tex && tex.key !== '__MISSING' && (tex.frameTotal ?? 0) > 0) return true;
+    if (tex) {
+      try {
+        scene.textures.remove(key);
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const cfg = allTexturesConfig[key] as TextureConfig | undefined;
+    const prefix = cfg?.local ? '/' : staticAssetPrefix;
+    const url = `${prefix}animations/${folder}/${key}.png`;
+    return await new Promise((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        scene.load.off(`filecomplete-spritesheet-${key}`, onOk);
+        scene.load.off('loaderror', onErr);
+        resolve(ok);
+      };
+      const onOk = () => finish(true);
+      const onErr = (file: { key?: string }) => {
+        if (!file?.key || file.key === key) finish(false);
+      };
+      scene.load.spritesheet(key, url, { frameWidth, frameHeight });
+      scene.load.once(`filecomplete-spritesheet-${key}`, onOk);
+      scene.load.once('loaderror', onErr);
+      scene.load.start();
+      setTimeout(() => {
+        const t = scene.textures.exists(key) ? scene.textures.get(key) : null;
+        finish(Boolean(t && t.key !== '__MISSING' && (t.frameTotal ?? 0) > 0));
+      }, 6000);
+    });
+  } catch (e) {
+    console.warn('@ensureSpritesheet failed', key, e);
+    return false;
+  }
 };
 
 const AssetsController: assetLoaderInterface = {
@@ -892,6 +1016,7 @@ const AssetsController: assetLoaderInterface = {
   getJsonAssets,
   checkTexture,
   checkLocalTexture,
+  ensureSpritesheet,
   loadPlugins,
   jsonAssets,
   allSoundsConfig,

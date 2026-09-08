@@ -1,17 +1,19 @@
 /* eslint-disable multiline-ternary */
 import { Input, SearchInput, SortSelect, StyledTitle, Toggle } from 'components/UI/elements';
-import { useEffect, useMemo, useState } from 'react';
-import { fetchAndSetGlobalParcels, sortParcels } from 'helpers/parcels.helper';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { sortParcels } from 'helpers/parcels.helper';
+import { cPaarcelsToGotchiverseParcels } from 'helpers/cartridgePaarcel.helper';
 import { HOOD_COL_COUNT, HOOD_ROW_COUNT } from 'shared_code/constants/const.game';
-import { OwnedStatus, SortOption } from 'types';
-import _ from 'lodash';
+import { GotchiverseParcel, OwnedStatus, SortOption } from 'types';
 import styles from './styles';
 import { ParcelsList } from 'components/UI/structures';
 import { useUser } from 'contexts/UserContext';
+import { useWeb3 } from 'contexts/Web3Context';
 import { GotchiverseLoading } from 'assets';
 import Image from 'next/image';
 import { BuyCTACard } from 'components/UI/component';
 import { gotchiverseLinks } from 'data/links';
+import { SoftCText, formatParcelDisplayName } from 'components/UI/widgets';
 
 interface Props {
   spawnParcelId: string;
@@ -52,21 +54,128 @@ const bottomClipPath = `polygon(
   0 calc(100% - 3.5rem)
 )`;
 
+function filterParcelsLocally(
+  parcels: GotchiverseParcel[],
+  opts: { district?: number; search?: string; ownedStatus?: OwnedStatus; currentAccount?: string },
+): GotchiverseParcel[] {
+  let out = parcels || [];
+  if (opts.district) {
+    out = out.filter((p) => Number(p.district) === Number(opts.district));
+  }
+  if (opts.search) {
+    const q = opts.search.trim().toLowerCase();
+    if (q) {
+      out = out.filter((p) => {
+        const hash = String(p.parcelHash || '').toLowerCase();
+        const pid = String(p.parcelId || '').toLowerCase();
+        const tid = String(p.tokenId || p.id || '');
+        return hash.includes(q) || pid.includes(q) || tid.includes(q);
+      });
+    }
+  }
+  // Borrowed filter → empty on soft-launch spawn (owned / cPaarcel only).
+  if (opts.ownedStatus === (2 as OwnedStatus)) return [];
+  if (opts.ownedStatus === (1 as OwnedStatus) && opts.currentAccount) {
+    const me = opts.currentAccount.toLowerCase();
+    out = out.filter((p) => !p.owner || p.owner.toLowerCase() === me);
+  }
+  return out;
+}
+
 export const SpawnOnParcel = ({ spawnParcelId, handleSpawnSelect }: Props): JSX.Element => {
   const filters = ['all parcels', 'owned', 'borrowed'];
-  const [{ ownedParcels, addresses }] = useUser();
+  const [{ parcelInventory, ownedParcels, cartridgeId }, userDispatch] = useUser();
+  const [{ currentAccount, currentNetwork, globalProvider }] = useWeb3();
   const [searchInput, setSearchInput] = useState<string | undefined>();
   const [districtInput, setDistrictInput] = useState<number>(0);
   const [filter, setFilter] = useState<number>(0);
   const [sort, setSort] = useState<SortOption>(sortOptions[0]);
   const [filterChanneled, setFilterChanneled] = useState<boolean>(false);
-  const [page, setPage] = useState(1);
   const [isLoading, setLoading] = useState(false);
 
+  /** Soft-launch: prefer minted cPaarcels; fall back to on-chain owned Base parcels so spawn isn't blank. */
+  const cPaarcelParcels = useMemo(
+    () =>
+      cPaarcelsToGotchiverseParcels(parcelInventory, currentAccount || undefined).map((p) => ({
+        ...p,
+        parcelHash: formatParcelDisplayName(p.parcelHash),
+      })),
+    [parcelInventory, currentAccount],
+  );
+
+  const fallbackOwnedParcels = useMemo(() => {
+    if (cPaarcelParcels.length > 0) return [] as GotchiverseParcel[];
+    return (ownedParcels || [])
+      .filter((p) => !p?.isLent)
+      .filter((p) => {
+        if (!currentAccount) return true;
+        const owner = String(p.owner || '').toLowerCase();
+        return !owner || owner === currentAccount.toLowerCase();
+      })
+      .map((p) => ({
+        ...p,
+        owner: p.owner || currentAccount || undefined,
+        isLent: false,
+      }));
+  }, [cPaarcelParcels.length, ownedParcels, currentAccount]);
+
+  const spawnParcels = cPaarcelParcels.length > 0 ? cPaarcelParcels : fallbackOwnedParcels;
+  const showingCPaarcels = cPaarcelParcels.length > 0;
+
+  const loadOwnedFallback = useCallback(async () => {
+    if (!currentAccount || !globalProvider || !currentNetwork) return;
+    if (currentNetwork === 'robinhood' || currentNetwork === 'bitcoin') return;
+    if ((parcelInventory || []).length > 0) return;
+    if ((ownedParcels || []).length > 0) return;
+    setLoading(true);
+    try {
+      const { fetchSubgraphOwnedParcel } = await import('helpers/parcels.helper');
+      const mapped = await fetchSubgraphOwnedParcel(currentAccount, globalProvider, currentNetwork);
+      userDispatch({
+        type: 'UPDATE_OWNED_PARCELS',
+        ownedParcels: (mapped || []).map((p) => ({ ...p, owner: currentAccount, isLent: false })),
+      });
+    } catch (e) {
+      console.warn('@SpawnOnParcel loadOwnedFallback', e);
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    currentAccount,
+    globalProvider,
+    currentNetwork,
+    parcelInventory,
+    ownedParcels,
+    userDispatch,
+  ]);
+
+  /** Refresh cartridge cPaarcels when opening spawn (inventory may be stale after mint). */
+  const refreshCPaarcels = useCallback(async () => {
+    if (!currentAccount || !cartridgeId || currentNetwork === 'robinhood' || currentNetwork === 'bitcoin') return;
+    try {
+      const { getCartridgePaarcels } = await import('helpers/auth.helper');
+      const result = await getCartridgePaarcels(currentAccount, cartridgeId);
+      if (result.ok) {
+        userDispatch({
+          type: 'UPDATE_USER_CARTRIDGE',
+          parcelInventory: result.parcelInventory,
+          installationInventory: result.installationInventory,
+        });
+      }
+    } catch (e) {
+      console.warn('@SpawnOnParcel refreshCPaarcels', e);
+    }
+  }, [currentAccount, cartridgeId, currentNetwork, userDispatch]);
+
   const sortedParcels = useMemo(() => {
-    if (!ownedParcels) return [];
-    return sortParcels(sort, ownedParcels);
-  }, [ownedParcels, sort]);
+    const filtered = filterParcelsLocally(spawnParcels, {
+      district: districtInput,
+      search: searchInput,
+      ownedStatus: filter as OwnedStatus,
+      currentAccount: currentAccount || undefined,
+    });
+    return sortParcels(sort, filtered);
+  }, [spawnParcels, sort, districtInput, searchInput, filter, currentAccount]);
 
   const rowCount = 3;
   const parcelPlaceholderCount = useMemo(() => {
@@ -76,25 +185,23 @@ export const SpawnOnParcel = ({ spawnParcelId, handleSpawnSelect }: Props): JSX.
     return result;
   }, [sortedParcels]);
 
-  const fetchParcels = async () => {
-    setLoading(true);
-    await fetchAndSetGlobalParcels({ district: districtInput, search: searchInput, ownedStatus: filter as OwnedStatus }, page);
-    setLoading(false);
-  };
-
   const toggleFilterChanneled = () => setFilterChanneled(!filterChanneled);
-  const handleOpenBaazaar = () => window.open(gotchiverseLinks.aavegotchi.baazar, '_blank');
-  const handleOpenLending = () => window.open(gotchiverseLinks.aavegotchi.lending, '_blank');
+  const handleOpenBaazaar = () => window.open(gotchiverseLinks.aavegotchi.marketplace, '_blank');
 
   useEffect(() => {
-    void fetchParcels();
-  }, [districtInput, searchInput, filter, page, addresses]);
+    void refreshCPaarcels().then(() => loadOwnedFallback());
+  }, [refreshCPaarcels, loadOwnedFallback]);
 
   useEffect(() => {
-    const data = JSON.parse(localStorage.getItem('parcelFilter'));
-    setFilterChanneled(data?.filterChanneled);
-    setSort(data?.sort || sortOptions[0]);
-    setDistrictInput(data?.district || 0);
+    try {
+      const raw = localStorage.getItem('parcelFilter');
+      const data = raw ? JSON.parse(raw) : null;
+      setFilterChanneled(Boolean(data?.filterChanneled));
+      setSort(data?.sort || sortOptions[0]);
+      setDistrictInput(data?.district || 0);
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   useEffect(() => {
@@ -112,15 +219,41 @@ export const SpawnOnParcel = ({ spawnParcelId, handleSpawnSelect }: Props): JSX.
   return (
     <>
       <div className="title-container">
-        <StyledTitle style="bottom-line-two-side" text="spawn on a parcel" color="info" />
+        <StyledTitle
+          style="bottom-line-two-side"
+          text={
+            showingCPaarcels ? (
+              <>
+                spawn on a <SoftCText>cPaarcel</SoftCText>
+              </>
+            ) : (
+              'spawn on a parcel'
+            )
+          }
+          color="info"
+        />
       </div>
       <div className={`content ${isLoading ? 'loading' : ''}`}>
         <div className="filter-buttons">
-          {filters.map((_filter, index) => (
-            <div className={`filter-button ${filter === index ? 'active' : ''}`} key={index} onClick={() => setFilter(index)}>
-              {_filter}
-            </div>
-          ))}
+          {filters
+            .filter((f) => f !== 'borrowed')
+            .map((_filter) => {
+              // Keep ownedStatus indices stable (all=0, owned=1).
+              const filterIndex = filters.indexOf(_filter);
+              const label =
+                _filter === 'all parcels'
+                  ? `all parcels (${spawnParcels.length})`
+                  : _filter;
+              return (
+                <div
+                  className={`filter-button ${filter === filterIndex ? 'active' : ''}`}
+                  key={_filter}
+                  onClick={() => setFilter(filterIndex)}
+                >
+                  {label}
+                </div>
+              );
+            })}
         </div>
         <div className="filter-container">
           <div className="filters-wrapper">
@@ -144,7 +277,7 @@ export const SpawnOnParcel = ({ spawnParcelId, handleSpawnSelect }: Props): JSX.
                 max={HOOD_ROW_COUNT * HOOD_COL_COUNT}
                 type="number"
                 placeholder="all"
-                value={districtInput ? districtInput.toString() : 'All'}
+                value={districtInput ? districtInput.toString() : ''}
                 label="District"
                 color="info"
                 isParcel
@@ -174,56 +307,42 @@ export const SpawnOnParcel = ({ spawnParcelId, handleSpawnSelect }: Props): JSX.
             placeholderCount={parcelPlaceholderCount}
             spawnParcelId={spawnParcelId}
             filterChanneled={filterChanneled}
-            scrollContainer=".scrollable.parcels"
+            scrollContainer=".parcel-list.scrollable"
             onSelect={handleSpawnSelect}
-            useLoadMore
+            useLoadMore={false}
             loading={isLoading}
-            onLoadMore={() => setPage(page + 1)}
           />
         )}
         <div className="cta-baazaar-container">
           {!isLoading && parcelPlaceholderCount > 0 && (
-            <>
-              {filters.indexOf('borrowed') === filter ? (
-                <BuyCTACard
-                  type="card-lending"
-                  title="Borrow Aavegotchis"
-                  titleColor="pink"
-                  description="You can borrow more Aavegotchis to channel on their parcels!"
-                  ctaTitle="Open Lending"
-                  outlineColor="info"
-                  showCard={parcelPlaceholderCount > 0}
-                  showGradient={true}
-                  clipPath={bottomClipPath}
-                  onClick={handleOpenLending}
-                />
-              ) : (
-                <BuyCTACard
-                  type="card-baazaar"
-                  title={
-                    sortedParcels.length === 0
-                      ? 'Buy your parcels'
-                      : sortedParcels.length > 0 && sortedParcels.length < 10
-                        ? 'Buy more parcels'
-                        : null
-                  }
-                  titleColor="info"
-                  description={
-                    sortedParcels.length === 0
-                      ? "You don't own any parcels yet. You can buy parcels in the Baazaar."
-                      : sortedParcels.length > 0 && sortedParcels.length < 10
-                        ? 'You can own more Gotchiverse lands. Buy  parcels in the Baazaar!'
-                        : null
-                  }
-                  ctaTitle="Open Baazaar"
-                  outlineColor="info"
-                  showCard={parcelPlaceholderCount > 0}
-                  showGradient={true}
-                  clipPath={bottomClipPath}
-                  onClick={handleOpenBaazaar}
-                />
-              )}
-            </>
+            <BuyCTACard
+              type="card-baazaar"
+              title={
+                showingCPaarcels
+                  ? sortedParcels.length > 0 && sortedParcels.length < 10
+                    ? 'Mint more cPaarcels'
+                    : null
+                  : sortedParcels.length === 0
+                    ? 'Mint your cPaarcels'
+                    : 'Mint these as cPaarcels'
+              }
+              titleColor="info"
+              description={
+                showingCPaarcels
+                  ? sortedParcels.length > 0 && sortedParcels.length < 10
+                    ? 'Mint more Base parcels into your cartridge from Manage → cPaarcels.'
+                    : null
+                  : sortedParcels.length === 0
+                    ? "You don't have any parcels yet. Open Manage → cPaarcels after buying on Baazaar."
+                    : 'Showing wallet-owned Base parcels. Open Manage → cPaarcels to mint them into your cartridge.'
+              }
+              ctaTitle="Open Baazaar"
+              outlineColor="info"
+              showCard={parcelPlaceholderCount > 0}
+              showGradient={true}
+              clipPath={bottomClipPath}
+              onClick={handleOpenBaazaar}
+            />
           )}
           <div className="bottom-outline">
             <div className="left"></div>

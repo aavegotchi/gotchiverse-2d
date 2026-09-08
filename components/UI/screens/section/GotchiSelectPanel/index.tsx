@@ -1,20 +1,42 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import styles from './styles';
 import { useWeb3 } from 'contexts/Web3Context';
 import { Aavegotchi, SortOption } from 'types';
 import useAavegotchiSound from 'hooks/useAavegotchiSound';
 import LazyLoad from 'react-lazyload';
-import { SearchInput, Button } from 'components/UI/elements';
+import { SearchInput } from 'components/UI/elements';
 import { SortSelect } from 'components/UI/elements/inputs/sortSelect';
 import Image from 'next/image';
 import { getThemeColor } from 'helpers/functions';
-import { GotchiTongueIcon, Baazaar } from 'assets';
-import { GotchiPlaceholderCard, GotchiSelectCard, BuyCTACard } from 'components/UI/component';
+import { GotchiTongueIcon } from 'assets';
+import {
+  GotchiPlaceholderCard,
+  GotchiSelectCard,
+  ManageInstallationsCard,
+  ManagePaarcelsCard,
+  ManageWearablesCard,
+  MintCartridgeCard,
+  ParcelCard,
+  WearableStackCard,
+} from 'components/UI/component';
+
 import { fetchAndSetGlobalAavegotchis, getSpectator } from 'helpers/gotchi.helper';
+import { mapCartridgeHeroToGotchi } from 'helpers/cartridgeHero.helper';
+import { stackWearableInventory } from 'helpers/cartridgeWearable.helper';
+import { cPaarcelsToGotchiverseParcels, summarizePaarcelSizes } from 'helpers/cartridgePaarcel.helper';
+import { getTypeByItemId } from 'helpers/installations.helper';
 import { useUser } from 'contexts/UserContext';
 import { useGame } from 'contexts/GameContext';
 import { ChannelReadyToggle } from 'components/UI/elements/buttons/channelReadyToggle';
-import { gotchiverseLinks } from 'data/links';
+import { SoftCText, formatParcelDisplayName } from 'components/UI/widgets';
+import type { GotchiverseAavegotchi, GotchiverseParcel } from 'types';
+
+const altarLevelFromParcel = (item: GotchiverseParcel): number | undefined => {
+  const altar = item.equippedInstallations?.find(
+    ({ id }) => getTypeByItemId(Number(id))?.installationType === 0,
+  );
+  return altar ? getTypeByItemId(Number(altar.id))?.level : undefined;
+};
 
 const sortOptions: SortOption[] = [
   { name: 'Token ID', value: 'tokenId', direction: 'asc' },
@@ -28,19 +50,92 @@ interface Props {
   handleSelect: (gotchi: Aavegotchi) => void;
   selectedId?: string;
   storedId?: string;
+  mintMode?: boolean;
+  /** Soft-launch right-rail mode. */
+  mintStep?: 'cartridge' | 'caavegotchi' | 'wearables-import' | 'wearables' | 'paarcels' | 'installations' | null;
+  onMintCartridgeClick?: () => void;
+  onManageWearablesClick?: () => void;
+  onManagePaarcelsClick?: () => void;
+  onManageInstallationsClick?: () => void;
+  /** From wearables manage mode — switch right rail back to cAavegotchi mint. */
+  onManageCaavegotchisClick?: () => void;
+  /** Manage mode: bound cAavegotchis open a stub manage modal instead of selecting for play. */
+  onManageCaavegotchiClick?: (gotchi: GotchiverseAavegotchi) => void;
+  /** Selected minted cPaarcel (realm token id) when viewing details in center. */
+  selectedPaarcelId?: string | null;
+  onViewPaarcel?: (realmTokenId: string) => void;
 }
 
-export const GotchiSelectPanel = ({ placeholderCount, handleSelect, selectedId }: Props): JSX.Element => {
+export const GotchiSelectPanel = ({
+  placeholderCount,
+  handleSelect,
+  selectedId,
+  mintMode,
+  mintStep,
+  onMintCartridgeClick,
+  onManageWearablesClick,
+  onManagePaarcelsClick,
+  onManageInstallationsClick,
+  onManageCaavegotchisClick,
+  onManageCaavegotchiClick,
+  selectedPaarcelId,
+  onViewPaarcel,
+}: Props): JSX.Element => {
   const [{ currentAccount, currentNetwork }] = useWeb3();
   const { click } = useAavegotchiSound();
   const [fetching, setFetching] = useState(false);
   const [sort, setSort] = useState<SortOption>();
   const [search, setSearch] = useState<string>();
   const [searchInput, setSearchInput] = useState<string>();
-  const [{ userAavegotchis }] = useUser();
+  const [{ userAavegotchis, hasCartridge, cartridgeHeroes, wearableInventory, parcelInventory, installationInventory }] =
+    useUser();
   const [{ gameConfig }] = useGame();
   const [channelReady, setChannelReady] = useState<boolean>();
   const [optionLoaded, setOptionLoaded] = useState<boolean>(false);
+
+  // Soft-launch Base/RH/BTC: left rail is Freebie + Manage + bound cAavegotchis (wallet gotchis mint from right tab).
+  const cartridgeSelectMode =
+    currentNetwork === 'base' || currentNetwork === 'robinhood' || currentNetwork === 'bitcoin';
+  const wearablesManageMode = mintStep === 'wearables';
+  const paarcelsManageMode = mintStep === 'paarcels';
+  const installationsManageMode = mintStep === 'installations';
+  const inventoryManageMode = wearablesManageMode || paarcelsManageMode || installationsManageMode;
+  /** After Manage: show cWearables (+ Base cPaarcels / cInstallations) entry + keep roster. */
+  const manageRailActive = Boolean(mintMode && hasCartridge);
+  const showPaarcelsCard =
+    manageRailActive && currentNetwork !== 'robinhood' && currentNetwork !== 'bitcoin';
+  const showInstallationsCard =
+    manageRailActive && currentNetwork !== 'robinhood' && currentNetwork !== 'bitcoin';
+
+  const unequippedInstallCount = useMemo(
+    () => (installationInventory || []).filter((i) => !i.equippedToParcelId).length,
+    [installationInventory],
+  );
+
+  const cartridgeGotchis = useMemo(() => {
+    if (!currentAccount || !cartridgeHeroes?.length) return [] as GotchiverseAavegotchi[];
+    return cartridgeHeroes.map((hero) => mapCartridgeHeroToGotchi(hero, currentAccount, wearableInventory));
+  }, [cartridgeHeroes, currentAccount, wearableInventory]);
+
+  const wearableStacks = useMemo(
+    () => (wearablesManageMode ? stackWearableInventory(wearableInventory) : []),
+    [wearablesManageMode, wearableInventory],
+  );
+  const mintedPaarcels = useMemo(() => {
+    if (!paarcelsManageMode) return [] as GotchiverseParcel[];
+    return cPaarcelsToGotchiverseParcels(parcelInventory, currentAccount).map((p) => ({
+      ...p,
+      parcelHash: formatParcelDisplayName(p.parcelHash),
+    }));
+  }, [paarcelsManageMode, parcelInventory, currentAccount]);
+
+  const paarcelSizeStats = useMemo(
+    () => (paarcelsManageMode ? summarizePaarcelSizes(parcelInventory) : null),
+    [paarcelsManageMode, parcelInventory],
+  );
+
+  // Legacy (matic / non–soft-launch): show L1 wallet gotchis in the left rail.
+  const showWalletGotchis = !cartridgeSelectMode && !inventoryManageMode;
 
   const loadOptions = () => {
     let sortOption = localStorage.getItem('gotchiSortOption') || 'brs';
@@ -102,75 +197,109 @@ export const GotchiSelectPanel = ({ placeholderCount, handleSelect, selectedId }
   const joinAsObservoor = useCallback(() => {
     click();
     handleSelect(getSpectator(currentAccount));
-  }, [currentAccount]);
+  }, [currentAccount, click, handleSelect]);
 
-  const placeholderAavegotchis = useMemo(
-    () => Array.from({ length: userAavegotchis ? Math.max(placeholderCount - userAavegotchis.length - 1, 0) : placeholderCount }, (_, i) => i),
-    [userAavegotchis, placeholderCount],
-  );
+  const visibleWalletGotchis = showWalletGotchis ? userAavegotchis || [] : [];
+  const visibleHeroes = inventoryManageMode ? [] : cartridgeGotchis;
+  const gridItemCount =
+    (visibleWalletGotchis?.length || 0) +
+    (visibleHeroes?.length || 0) +
+    (wearableStacks?.length || 0) +
+    (mintedPaarcels?.length || 0);
 
-  const handleOpenBaazaar = () => window.open(gotchiverseLinks.aavegotchi.baazar, '_blank');
+  // Freebie + Manage/Mint (+ cWearables / cPaarcels / cInstallations while managing) + heroes/stacks + wallet.
+  const placeholderAavegotchis = useMemo(() => {
+    const fixed = 2 + (manageRailActive ? 1 : 0) + (showPaarcelsCard ? 1 : 0) + (showInstallationsCard ? 1 : 0);
+    const filled = gridItemCount + fixed;
+    return Array.from({ length: Math.max((placeholderCount || 0) - filled, 0) }, (_, i) => i);
+  }, [gridItemCount, placeholderCount, manageRailActive, showPaarcelsCard, showInstallationsCard]);
 
-  const buyMoreDescription = useMemo(() => {
-    if (userAavegotchis?.length === 0) {
-      return "You don't have Aavegotchis yet. You can buy them in the Baazaar.";
+  const handleCartridgeGotchiClick = (gotchi: GotchiverseAavegotchi) => {
+    // Manage rail: keep mint open and sync selection; play select still works via Freebie / exit Manage.
+    if (manageRailActive && onManageCaavegotchiClick) {
+      onManageCaavegotchiClick(gotchi);
+      return;
     }
-    if (userAavegotchis?.length < 10) {
-      return 'You can extend your Aavegotchi collection. Buy more in the Baazaar!';
-    }
-    return '';
-  }, [userAavegotchis]);
+    handleSelect(gotchi);
+  };
 
   return (
     <>
       <div className="details-container">
-        <h1 className="select-panel-title">Select your Gotchi</h1>
-        <div className="filter-section">
-          <div className="filter-option">
-            <SearchInput
-              width="100%"
-              height="100%"
-              color={`${getThemeColor('info')}`}
-              value={searchInput || ''}
-              onChange={setSearchInput}
-              placeholder="Token ID, Name"
-              fontFamily="Kimberley Rg"
-              fontSize="1.2rem"
-              shadow={false}
-            />
-          </div>
-          <div className="filter-option">
-            <SortSelect
-              options={sortOptions}
-              placeholder="Sort by"
-              selected={sort}
-              onSelect={(name: string, value: string, direction: 'asc' | 'desc') => {
-                setSort({ name, value, direction });
-              }}
-              color="info"
-              width="13.5rem"
-              useTheme={true}
-              fontFamily="Kimberley Rg"
-              fontSize="1.2rem"
-              shadow={false}
-            />
-          </div>
-          <div className="filter-option channel-toggle">
-            {channelReady !== undefined && (
-              <ChannelReadyToggle
-                label="Ready to Channel"
-                borderColor="#00B9E1"
-                backgroundColor="rgba(81, 27, 221, 0.5)"
-                active={channelReady}
-                onClick={() => setChannelReady(!channelReady)}
+        <h1 className="select-panel-title">
+          {wearablesManageMode ? (
+            <>
+              <span className="title-lead">Your</span>{' '}
+              <SoftCText>cWearables</SoftCText>
+            </>
+          ) : paarcelsManageMode ? (
+            <>
+              <span className="title-lead">Your</span>{' '}
+              <SoftCText>cPaarcels</SoftCText>
+            </>
+          ) : installationsManageMode ? (
+            <>
+              <span className="title-lead">Your</span>{' '}
+              <SoftCText>cInstallations</SoftCText>
+            </>
+          ) : (
+            'Select your Gotchi'
+          )}
+        </h1>
+        {!inventoryManageMode ? (
+          <div className="filter-section">
+            <div className="filter-option">
+              <SearchInput
+                width="100%"
+                height="100%"
+                color={`${getThemeColor('info')}`}
+                value={searchInput || ''}
+                onChange={setSearchInput}
+                placeholder="Token ID, Name"
+                fontFamily="Pixelar"
+                fontSize="1.2rem"
+                shadow={false}
               />
-            )}
+            </div>
+            <div className="filter-option">
+              <SortSelect
+                options={sortOptions}
+                placeholder="Sort by"
+                selected={sort}
+                onSelect={(name: string, value: string, direction: 'asc' | 'desc') => {
+                  setSort({ name, value, direction });
+                }}
+                color="info"
+                width="13.5rem"
+                useTheme={true}
+                fontFamily="Pixelar"
+                fontSize="1.2rem"
+                shadow={false}
+              />
+            </div>
+            <div className="filter-option channel-toggle">
+              {channelReady !== undefined && (
+                <ChannelReadyToggle
+                  label="Ready to Channel"
+                  borderColor="#00B9E1"
+                  backgroundColor="rgba(81, 27, 221, 0.5)"
+                  active={channelReady}
+                  onClick={() => setChannelReady(!channelReady)}
+                />
+              )}
+            </div>
           </div>
-          {/* <SortDropdown sortOptions={sortOptions} onSort={setSort} value={sort} /> */}
-        </div>
-        {/* {userAavegotchis?.length > 0 && <div className="results-container">{(fetching || searching) && <Loader size={0.2} />}</div>} */}
+        ) : (
+          <p className="wearables-caption">
+            {paarcelsManageMode
+              ? 'Minted cPaarcels on this cartridge. Browse / mint only (phase 1).'
+              : installationsManageMode
+                ? `Unequipped bag · ${unequippedInstallCount} ready`
+                : 'Minted stacks on this cartridge. Equip on Aarcade.'}
+          </p>
+        )}
 
-        {!fetching && userAavegotchis?.length === 0 && !search && channelReady && (
+        {!fetching && !cartridgeSelectMode && userAavegotchis?.length === 0 && !search && channelReady && (
           <div className="empty-state">
             <p className="empty-comment">{'No aavegotchi is ready to channel at the moment'}</p>
             <div className="gotchi-img">
@@ -179,41 +308,126 @@ export const GotchiSelectPanel = ({ placeholderCount, handleSelect, selectedId }
             <p>Turn off the filter to see all of your Aavegotchis</p>
           </div>
         )}
-        {/* {!fetching && userAavegotchis?.length === 0 && !search && !channelReady && (
-          <div className="empty-state">
-            <h4>You don&apos;t have aavegotchis yet</h4>
-            <p className="pb-4 text-left md:text-center">
-              You can buy your Aavegotchis <br /> in the Baazaar and enjoy all the game features!
-            </p>
-            <div className="baazaar-link-container">
-              <div className="baazaar-img">
-                <Image alt="" src={Baazaar} objectFit="contain" />
-              </div>
-              <a href="https://app.aavegotchi.com/baazaar/realm" target="__blank">
-                <Button size={3}>Open Baazaar</Button>
-              </a>
-            </div>
-          </div>
-        )} */}
-        <div className={`gotchi-list-container ${userAavegotchis?.length > 9 ? 'shade' : ''}`}>
-          <div className={`gotchi-list-inner scrollable ${userAavegotchis?.length > 12 ? 'info' : 'hidden'}`}>
+        <div className={`gotchi-list-container ${gridItemCount > 9 ? 'shade' : ''}`}>
+          <div
+            className={`gotchi-list-inner scrollable ${gridItemCount > 12 ? 'info' : 'hidden'}${
+              paarcelsManageMode ? ' paarcels-manage' : ''
+            }`}
+          >
             <div className="gotchi-card">
-              <GotchiSelectCard gotchi={getSpectator(currentAccount)} isSelected={false} handleSelect={joinAsObservoor} />
+              <GotchiSelectCard
+                gotchi={getSpectator(currentAccount)}
+                isSelected={!mintMode && selectedId?.toLowerCase() === currentAccount?.toLowerCase()}
+                handleSelect={joinAsObservoor}
+              />
             </div>
-            {/* <ObservorButton isNakedGotchi={gameConfig.enableNakedGotchis} onClick={joinAsObservoor} />
-              {gameConfig.enableNakedGotchis ? (
-                <>
-                {gameConfig.enableNakedGotchis && <p className="nakey-gotchi-disclaimer">This week only! Play with a free Aavegotchi!</p>}
-                </>
-              ) : null} */}
-            {userAavegotchis?.map((gotchi, i) => (
+            <div className="gotchi-card">
+              <MintCartridgeCard
+                network={currentNetwork}
+                isSelected={!!mintMode && mintStep !== 'wearables-import'}
+                hasCartridge={!!hasCartridge}
+                onClick={onMintCartridgeClick}
+              />
+            </div>
+            {manageRailActive ? (
+              <div className="gotchi-card">
+                <ManageWearablesCard
+                  isSelected={mintStep === 'wearables'}
+                  manageCaavegotchis={wearablesManageMode}
+                  onClick={
+                    wearablesManageMode ? onManageCaavegotchisClick : onManageWearablesClick
+                  }
+                />
+              </div>
+            ) : null}
+            {showPaarcelsCard ? (
+              <div className="gotchi-card">
+                <ManagePaarcelsCard
+                  isSelected={mintStep === 'paarcels'}
+                  manageCaavegotchis={paarcelsManageMode}
+                  onClick={
+                    paarcelsManageMode ? onManageCaavegotchisClick : onManagePaarcelsClick
+                  }
+                />
+              </div>
+            ) : null}
+            {showInstallationsCard ? (
+              <div className="gotchi-card">
+                <ManageInstallationsCard
+                  isSelected={mintStep === 'installations'}
+                  manageCaavegotchis={installationsManageMode}
+                  onClick={
+                    installationsManageMode ? onManageCaavegotchisClick : onManageInstallationsClick
+                  }
+                />
+              </div>
+            ) : null}
+            {paarcelsManageMode && paarcelSizeStats ? (
+              <div className="paarcel-stats-bar" aria-label="cPaarcel size breakdown">
+                <div className="paarcel-stats-inner">
+                  <span className="paarcel-stats-total-wrap">
+                    <span className="paarcel-stats-total-label">Total</span>
+                    <span className="paarcel-stats-total">{paarcelSizeStats.total}</span>
+                  </span>
+                  <span className="paarcel-stats-divider" aria-hidden />
+                  <div className="paarcel-stats-breakdown">
+                    <span className="stat h">
+                      <em>H</em> {paarcelSizeStats.h}
+                    </span>
+                    <span className="stat r">
+                      <em>R</em> {paarcelSizeStats.r}
+                    </span>
+                    <span className="stat s">
+                      <em>S</em> {paarcelSizeStats.s}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+            {wearablesManageMode
+              ? wearableStacks.map((stack) => (
+                  <div key={stack.itemTypeId} className="gotchi-card">
+                    <WearableStackCard stack={stack} />
+                  </div>
+                ))
+              : null}
+            {paarcelsManageMode
+              ? mintedPaarcels.map((item) => (
+                  <div key={item.tokenId || item.id || item.parcelId} className="gotchi-card paarcel-card-row">
+                    <ParcelCard
+                      item={item}
+                      mode="narrow"
+                      secondsUntilChannel={0}
+                      altarLevel={altarLevelFromParcel(item)}
+                      showView
+                      active={Boolean(selectedPaarcelId && String(item.tokenId) === String(selectedPaarcelId))}
+                      onView={() => {
+                        const tid = String(item.tokenId || item.id || '').trim();
+                        if (!tid) return;
+                        click();
+                        onViewPaarcel?.(tid);
+                      }}
+                    />
+                  </div>
+                ))
+              : null}
+            {visibleHeroes.map((gotchi) => (
+              <div key={gotchi.id} className="gotchi-card">
+                <GotchiSelectCard
+                  gotchi={gotchi}
+                  isSelected={gotchi.id === selectedId}
+                  handleSelect={handleCartridgeGotchiClick}
+                />
+              </div>
+            ))}
+            {visibleWalletGotchis.map((gotchi, i) => (
               <div key={i} className="gotchi-card">
                 <LazyLoad once overflow={true} height={160}>
                   <GotchiSelectCard
                     gotchi={gotchi}
-                    isSelected={gotchi.id === selectedId}
-                    handleSelect={(gotchi) => {
-                      handleSelect(gotchi);
+                    isSelected={!mintMode && gotchi.id === selectedId}
+                    handleSelect={(g) => {
+                      handleSelect(g);
                     }}
                   />
                 </LazyLoad>
@@ -226,28 +440,6 @@ export const GotchiSelectPanel = ({ placeholderCount, handleSelect, selectedId }
             ))}
           </div>
         </div>
-
-        {/* {userAavegotchis?.length === 0 && search && (
-            <div className="empty-state">
-              <h4 className="title">No results found with search: &quot;{search}&quot;</h4>
-            </div>
-          )} */}
-        {userAavegotchis?.length < 12 && (
-          <div className="cta-baazaar-container">
-            <BuyCTACard
-              type="card-baazaar"
-              title="Buy More Aavegotchis!"
-              titleColor="pink"
-              description={buyMoreDescription}
-              ctaTitle="Open Baazaar"
-              outlineColor="pink"
-              showCard={true}
-              showGradient={true}
-              clipPath="inset(1% 1% 1% 1% round 0.75rem)"
-              onClick={handleOpenBaazaar}
-            />
-          </div>
-        )}
       </div>
 
       <style jsx>{styles}</style>

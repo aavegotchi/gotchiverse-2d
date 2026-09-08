@@ -2,8 +2,8 @@ import InputController from 'components/controllers/inputController';
 import { Modal } from 'components/UI/component';
 import { Button } from 'components/UI/elements';
 import { useGame } from 'contexts/GameContext';
+import { performGoHome, performLogOut } from 'helpers/logout.helper';
 import useAavegotchiSound from 'hooks/useAavegotchiSound';
-import Router from 'next/router';
 import { useEffect } from 'react';
 import styles from './styles';
 
@@ -14,23 +14,35 @@ interface Props {
 
 export const QuitGameModal = ({ open, onClose }: Props): JSX.Element => {
   const [{ gameConfig }] = useGame();
-  const { back } = useAavegotchiSound();
+  const { back, click } = useAavegotchiSound();
+
   useEffect(() => {
     InputController.updateDisableKeyboard(open, true);
   }, [open]);
 
   const handleExit = () => {
     back();
-    void Router.back();
+    onClose();
+    performLogOut();
   };
+
+  const handleGoHome = () => {
+    click();
+    onClose();
+    performGoHome();
+  };
+
   return (
     <>
-      <Modal title="Quit Game?" open={open} onClose={onClose} secondaryColor>
+      <Modal title="Log Out?" open={open} onClose={onClose} secondaryColor>
         <div className="quit-modal-content">
-          <p>Are you sure you want to quit the game?</p>
+          <p>Leave the game? Log Out also disconnects your wallet.</p>
           <div className="modal-button-container">
             <Button disableSound secondary onClick={handleExit}>
-              Quit
+              Log Out
+            </Button>
+            <Button disableSound color="info" onClick={handleGoHome}>
+              Go Home
             </Button>
             <Button color={gameConfig.gotchiverseTheme} onClick={onClose}>
               Resume

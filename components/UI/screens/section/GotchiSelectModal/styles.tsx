@@ -143,7 +143,7 @@ export default css`
     align-items: center;
     justify-content: center;
     gap: 1em;
-    font-family: 'Kimberley Rg';
+    font-family: Pixelar, sans-serif;
     font-size: 1.2rem;
     line-height: 1;
   }
@@ -163,6 +163,16 @@ export default css`
       display: flex;
       align-items: stretch;
       justify-content: space-between;
+    }
+
+    /* Pack rails + tiny center preview; don't let space-between inflate the middle. */
+    .desktop-view.mint-layout {
+      justify-content: flex-start;
+      gap: 1.6rem;
+    }
+
+    .desktop-view.mint-layout .gotchi-details.mint-mode {
+      margin-left: auto;
     }
 
     .mobile-view {
@@ -217,6 +227,129 @@ export default css`
       align-items: stretch;
       justify-content: flex-start;
       gap: 0;
+    }
+
+    .gotchi-details.mint-mode {
+      flex: 1 1 46rem;
+      padding-top: 2rem;
+      max-width: 48rem;
+      min-width: 34rem;
+    }
+
+    .selected-gotchi-container.mint-preview {
+      pointer-events: auto;
+      flex: 1 1 auto;
+      width: auto;
+      max-width: none;
+      padding-bottom: 8rem;
+      justify-content: flex-end;
+      cursor: default;
+    }
+
+    /* Label lives in hover tip — keep layout space free for the hero art. */
+    .selected-gotchi-container.mint-preview .gotchi-name-container {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .selected-gotchi-container.mint-preview .mint-preview-tip {
+      position: absolute;
+      left: 50%;
+      bottom: 4rem;
+      transform: translateX(-50%);
+      z-index: 5;
+      min-width: 18rem;
+      max-width: min(36rem, 70vw);
+      padding: 0.8rem 1.1rem;
+      border-radius: 0.45rem;
+      border: 0.18rem solid rgba(255, 122, 233, 0.75);
+      background: rgba(18, 4, 32, 0.96);
+      box-shadow: 0 0 16px rgba(0, 0, 0, 0.55), 0 0 10px rgba(255, 122, 233, 0.35);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.12s ease-in-out;
+      text-align: center;
+    }
+
+    .selected-gotchi-container.mint-preview:hover .mint-preview-tip,
+    .selected-gotchi-container.mint-preview:focus-within .mint-preview-tip {
+      opacity: 1;
+    }
+
+    .selected-gotchi-container.mint-preview .mint-preview-tip .tip-title {
+      display: block;
+      font-family: Pixelar, sans-serif;
+      font-size: 2.4rem;
+      line-height: 1.1;
+      background: -webkit-linear-gradient(#ffa24d, #ffe600);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      filter: drop-shadow(0px 0px 4px rgba(0, 0, 0, 0.6));
+      margin-bottom: 0.3rem;
+    }
+
+    .selected-gotchi-container.mint-preview .mint-preview-tip .tip-caption {
+      display: block;
+      font-size: 1.35rem;
+      line-height: 1.3;
+      color: rgba(255, 255, 255, 0.9);
+    }
+
+    /* Wearable mint catalog — middle column (browse / add to cart). */
+    .selected-gotchi-container.mint-catalog {
+      pointer-events: auto;
+      flex: 1 1 46rem;
+      width: min(48rem, 100%);
+      max-width: 48rem;
+      min-width: 34rem;
+      min-height: 0;
+      height: auto;
+      max-height: calc(100% - 2rem);
+      padding: 1.2rem 1rem 1.5rem;
+      justify-content: flex-start;
+      align-items: stretch;
+      align-self: stretch;
+      overflow: visible;
+    }
+
+    .selected-gotchi-container.mint-catalog .wearable-mint-gallery,
+    .selected-gotchi-container.mint-catalog .paarcel-mint-gallery {
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    /* Wearable cart — right rail checkout. */
+    .gotchi-details.mint-mode.mint-cart {
+      flex: 1 1 28rem;
+      width: min(36rem, 100%);
+      max-width: 36rem;
+      min-width: 22rem;
+      padding: 1.2rem 1rem 1.5rem;
+      background: rgba(28, 4, 42, 0.72);
+      border: 0.2rem solid rgba(255, 122, 233, 0.45);
+      border-radius: 0.5rem;
+      box-shadow: inset 0 0 24px 4px rgba(255, 122, 233, 0.12);
+      overflow: hidden;
+    }
+
+
+    .cartridge-preview-img,
+    .collateral-preview-svg {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .collateral-preview-svg :global(svg) {
+      width: 100%;
+      height: 100%;
     }
     .spawn-location-container {
       position: relative;
@@ -368,10 +501,82 @@ export default css`
     display: inline-block;
     text-align: left;
     text-transform: uppercase;
-    font-family: 'Kimberley Rg';
+    font-family: Pixelar, sans-serif;
     font-size: 1.6rem;
     line-height: 1.2rem;
     margin: 0 0.25rem;
     color: var(--col-info-800);
+  }
+
+  .manage-hero-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.65);
+    padding: 2rem;
+  }
+
+  .manage-hero-modal {
+    position: relative;
+    width: min(42rem, 100%);
+    border-radius: 1.6rem;
+    border: 0.25rem solid #c82ac2;
+    background: linear-gradient(180deg, rgba(41, 0, 129, 0.95), rgba(10, 8, 40, 0.98));
+    padding: 2.4rem 2rem 2rem;
+    color: #fff;
+    box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.45);
+  }
+
+  .manage-hero-close {
+    position: absolute;
+    top: 0.6rem;
+    right: 1rem;
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: #fff;
+    font-size: 2.8rem;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .manage-hero-title {
+    margin: 0 0 0.6rem;
+    font-family: Pixelar, sans-serif;
+    font-size: 2.4rem;
+    text-transform: uppercase;
+    background: -webkit-linear-gradient(#ffa24d, #ffe600);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .manage-hero-name {
+    margin: 0 0 1rem;
+    font-size: 1.8rem;
+    color: #ff7ae9;
+  }
+
+  .manage-hero-body {
+    margin: 0 0 1.6rem;
+    font-size: 1.5rem;
+    line-height: 1.35;
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  .manage-hero-cta {
+    appearance: none;
+    width: 100%;
+    border: none;
+    border-radius: 0.8rem;
+    padding: 1rem 1.2rem;
+    font-family: Pixelar, sans-serif;
+    font-size: 1.6rem;
+    text-transform: uppercase;
+    color: #fff;
+    background: #c82ac2;
+    cursor: pointer;
   }
 `;
